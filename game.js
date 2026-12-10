@@ -42,15 +42,15 @@ const PICKUP_LIFETIME = 10;
 const ITEM_DROP_CHANCE = 0.25;
 
 // Mario-style platforming physics tuning
-const GRAVITY = 1380;
-const MAX_FALL_SPEED = 650;
+const GRAVITY = 1320;
+const MAX_FALL_SPEED = 660;
 const PLAYER_ACCEL = 1450;
 const PLAYER_AIR_ACCEL = 980;
 const PLAYER_FRICTION = 1650;
 const PLAYER_MAX_SPEED = 248;
-const JUMP_VELOCITY = -570;
-const STOMP_BOUNCE_LOW = -360;
-const STOMP_BOUNCE_HIGH = -515;
+const JUMP_VELOCITY = -665;
+const STOMP_BOUNCE_LOW = -400;
+const STOMP_BOUNCE_HIGH = -600;
 const COYOTE_TIME = 0.11;
 const JUMP_BUFFER_TIME = 0.12;
 
@@ -1438,7 +1438,7 @@ class Ally {
         this.vx *= 0.7;
       }
       if (this.onGround && (dy < -36 || (!this.hasGroundAhead(Math.sign(this.vx || 1)) && Math.abs(this.vx) > 20))) {
-        this.vy = -490;
+        this.vy = -585;
       }
       this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
       this.moveBody(dt);
@@ -1473,7 +1473,7 @@ class Ally {
       if (rectsOverlap(this, b)) {
         if (this.vx > 0) this.x = b.x - this.w;
         else if (this.vx < 0) this.x = b.x + b.w;
-        if (this.onGround) this.vy = -460; // hop over obstacle!
+        if (this.onGround) this.vy = -560; // hop over obstacle!
       }
     }
     const prevBottom = this.y + this.h;

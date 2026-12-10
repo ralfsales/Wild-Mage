@@ -69,6 +69,24 @@ test('gravity lands the player on solid ground and jump launches upward with var
   assert.equal(p.y, groundY);
 });
 
+test('full jump reaches at least 5 tiles high so player can land on tall row-13 blocks from ground', () => {
+  const { game } = createPlatformerWorld();
+  const p = game.player;
+  for (let i = 0; i < 60; i++) game.update(1 / 60);
+  assert.equal(p.onGround, true);
+  const startY = p.y;
+  let minY = startY;
+
+  p.requestJump();
+  for (let i = 0; i < 90; i++) {
+    game.update(1 / 60);
+    if (p.y < minY) minY = p.y;
+  }
+
+  const jumpHeight = startY - minY;
+  assert.ok(jumpHeight >= 155, `jump height (${jumpHeight.toFixed(1)}px) must comfortably clear 4-tile (128px) tall blocks`);
+});
+
 test('head-bumping a ? block awards coins or spawns power-ups and marks block used', () => {
   const { game } = createPlatformerWorld();
   const q = game.blocks.find(b => b.kind === 'question' && b.reward === 'coin');
