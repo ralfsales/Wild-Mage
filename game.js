@@ -1386,7 +1386,7 @@ class Ally {
     if (this.type === "fire") {
       // Flying bat ally gently hovers behind the mage and moves slowly toward foes
       const len = Math.max(1, Math.hypot(dx, dy));
-      const speed = target ? 92 : 115;
+      const speed = target ? 46 : 58;
       if (len > (target ? 18 : 26)) {
         this.x += (dx / len) * speed * dt;
         this.y += (dy / len) * speed * dt;
@@ -1396,7 +1396,7 @@ class Ally {
     } else {
       // Ground platformer ally trots calmly so it doesn't outrun the player
       if (Math.abs(dx) > (target ? 16 : 28)) {
-        this.vx = Math.sign(dx) * (target ? 88 : 115);
+        this.vx = Math.sign(dx) * (target ? 44 : 58);
       } else {
         this.vx *= 0.7;
       }
