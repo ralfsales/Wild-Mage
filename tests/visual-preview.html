@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Wild Mage — Pixel Avatar &amp; Sprite Sheet Preview</title>
+  <title>Wild Mage — Pixel Avatar &amp; Creature Showcase</title>
   <style>
     body { margin: 0; padding: 24px; background: #0d1d17; color: #f2e5c6; font-family: Georgia, serif; text-align: center; }
     h1 { margin: 0 0 6px; font-weight: normal; color: #e7c078; }
@@ -11,10 +11,11 @@
   </style>
 </head>
 <body>
-  <h1>Wild Mage — Animated Pixel Wizard Showcase</h1>
-  <p>Every outfit, hairstyle, skin tone, and platforming animation pose generated from Wizard Creator choices.</p>
-  <canvas id="sheet" width="960" height="540"></canvas>
+  <h1>Wild Mage — Animated Pixel Wizard &amp; Elemental Monsters</h1>
+  <p>Customizable pixel wizards alongside the Leafy Bush Spirit, Glowing Red Bat, and Shining Foamy Water Droplet.</p>
+  <canvas id="sheet" width="960" height="720"></canvas>
   <script src="../pixel-avatar.js"></script>
+  <script src="../pixel-creatures.js"></script>
   <script>
     const canvas = document.getElementById('sheet');
     const ctx = canvas.getContext('2d');
@@ -22,11 +23,11 @@
       { label: 'Original · Curly', app: { skin: 'fair', clothing: 'original', hair: 'curly-short', hairColor: 'darkBrown', eyes: 'frown', eyeColor: 'brown', mouth: 'narrow', mouthColor: 'skin', freckles: false }, el: 'fire' },
       { label: 'Dark Navy · Afro', app: { skin: 'dark', clothing: 'darkNavy', hair: 'blackpower', hairColor: 'purple', eyes: 'round', eyeColor: 'blue', mouth: 'thick-smile', mouthColor: 'plum', freckles: false }, el: 'water' },
       { label: 'Forest · Ponytail', app: { skin: 'medium', clothing: 'militaryGreen', hair: 'ponytail', hairColor: 'ruivo', eyes: 'mid', eyeColor: 'green', mouth: 'thin-smile', mouthColor: 'skin', freckles: true }, el: 'grass' },
-      { label: 'Woody · Dreads', app: { skin: 'dark', clothing: 'woodyBrown', hair: 'dreads', hairColor: 'blond', eyes: 'narrow', eyeColor: 'yellow', mouth: 'thin-straight', mouthColor: 'skin', freckles: false }, el: 'tame' },
       { label: 'Salmon · Mohawk', app: { skin: 'fair', clothing: 'salmonPink', hair: 'moicano', hairColor: 'pink', eyes: 'round', eyeColor: 'pink', mouth: 'thick-smile', mouthColor: 'red', freckles: true }, el: 'fire' },
     ];
     const poses = ['idle', 'run', 'jump', 'fall', 'cast'];
     function draw(now) {
+      const t = now / 1000;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const f = Math.floor(now / 150) % 4;
       samples.forEach((s, row) => {
@@ -43,6 +44,43 @@
           window.PixelWizard.drawPixelWizard(ctx, s.app, { x, y, scale: 3, facing: 1, anim: pose, frame: f, element: s.el });
         });
       });
+
+      // Divider
+      ctx.strokeStyle = '#335344';
+      ctx.beginPath();
+      ctx.moveTo(24, 465);
+      ctx.lineTo(936, 465);
+      ctx.stroke();
+
+      ctx.fillStyle = '#e7c078';
+      ctx.font = 'bold 16px Georgia, serif';
+      ctx.fillText('Elemental Monsters (Live Animated Pixel Art)', 24, 496);
+
+      const monsters = [
+        { type: 'grass', title: 'Grass · Leafy Bush', sub: 'Layered leaves, flower & root feet', x: 140 },
+        { type: 'fire',  title: 'Fire · Glowing Red Bat', sub: 'Flapping flame-tipped wings & crimson glow', x: 450 },
+        { type: 'water', title: 'Water · Shining Droplet', sub: 'Crystal gleam & bubbly sea-foam crest', x: 760 },
+      ];
+      for (const m of monsters) {
+        window.PixelCreatures.drawPixelCreature(ctx, m.type, {
+          x: m.x - 28,
+          y: 550,
+          w: 56,
+          h: 56,
+          facing: 1,
+          time: t,
+          scale: 3.4,
+        });
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#f2e5c6';
+        ctx.font = 'bold 14px system-ui, sans-serif';
+        ctx.fillText(m.title, m.x, 654);
+        ctx.fillStyle = '#9fb3a7';
+        ctx.font = '12px system-ui, sans-serif';
+        ctx.fillText(m.sub, m.x, 674);
+        ctx.textAlign = 'left';
+      }
+
       requestAnimationFrame(draw);
     }
     requestAnimationFrame(draw);

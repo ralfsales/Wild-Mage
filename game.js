@@ -476,37 +476,71 @@ class Pickup {
   }
 }
 
-function movePickupBody(body, dt) {
+function hasGroundAhead(body, dir, marginX = 4, marginY = 4) {
+  const probeX = dir > 0 ? body.x + body.w + marginX : body.x - marginX;
+  const probeY = body.y + body.h + marginY;
+  for (const b of game.solidBlocks()) {
+    if (probeX >= b.x && probeX <= b.x + b.w && probeY >= b.y && probeY <= b.y + b.h + 8) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function movePlatformEntity(body, dt, opts = {}) {
+  const {
+    clampToLevel = false,
+    stopOnWall = false,
+    oneWayTolerance = 10,
+    onWall = null,
+    onLand = null,
+    onCeiling = null,
+  } = opts;
+
   let hitWall = false;
   body.x += (body.vx || 0) * dt;
+  if (clampToLevel) body.x = clamp(body.x, 0, game.levelWidth - body.w);
+
   for (const b of game.solidBlocks()) {
     if (b.oneWay) continue;
     if (rectsOverlap(body, b)) {
       if (body.vx > 0) body.x = b.x - body.w;
       else if (body.vx < 0) body.x = b.x + b.w;
+      if (stopOnWall) body.vx = 0;
       hitWall = true;
+      if (onWall) onWall(b);
     }
   }
+
   const prevBottom = body.y + body.h;
   body.y += (body.vy || 0) * dt;
+  if ("onGround" in body) body.onGround = false;
+
   for (const b of game.solidBlocks()) {
     if (!rectsOverlap(body, b)) continue;
     if (b.oneWay) {
-      if (body.vy >= 0 && prevBottom <= b.y + 8) {
+      if (body.vy >= 0 && prevBottom <= b.y + oneWayTolerance) {
         body.y = b.y - body.h;
         body.vy = 0;
+        if ("onGround" in body) body.onGround = true;
+        if (onLand) onLand(b);
       }
+    } else if (body.vy >= 0) {
+      body.y = b.y - body.h;
+      body.vy = 0;
+      if ("onGround" in body) body.onGround = true;
+      if (onLand) onLand(b);
     } else {
-      if (body.vy >= 0) {
-        body.y = b.y - body.h;
-        body.vy = 0;
-      } else {
-        body.y = b.y + b.h;
-        body.vy = 0;
-      }
+      body.y = b.y + b.h;
+      body.vy = 0;
+      if (onCeiling) onCeiling(b);
     }
   }
   return hitWall;
+}
+
+function movePickupBody(body, dt) {
+  return movePlatformEntity(body, dt, { oneWayTolerance: 8 });
 }
 
 class Spell {
@@ -744,47 +778,21 @@ class Player {
       game.audio.jump();
     }
 
-    // Gravity
+    // Gravity & platform collision
     this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
-
-    // Move horizontally & resolve solid blocks
-    this.x += this.vx * dt;
-    this.x = clamp(this.x, 0, game.levelWidth - this.w);
-    for (const b of game.solidBlocks()) {
-      if (b.oneWay) continue;
-      if (rectsOverlap(this, b)) {
-        if (this.vx > 0) this.x = b.x - this.w;
-        else if (this.vx < 0) this.x = b.x + b.w;
-        this.vx = 0;
-      }
-    }
-
-    // Move vertically & resolve platforms / head-bumps
-    const prevBottom = this.y + this.h;
-    this.y += this.vy * dt;
-    this.onGround = false;
-
-    for (const b of game.solidBlocks()) {
-      if (!rectsOverlap(this, b)) continue;
-      if (b.oneWay) {
-        if (this.vy >= 0 && prevBottom <= b.y + 10) {
-          this.y = b.y - this.h;
-          this.vy = 0;
-          this.onGround = true;
-        }
-      } else if (this.vy >= 0) {
-        this.y = b.y - this.h;
-        this.vy = 0;
-        this.onGround = true;
+    movePlatformEntity(this, dt, {
+      clampToLevel: true,
+      stopOnWall: true,
+      onLand: (b) => {
         if (b.kind === "ground" || b.kind === "stone" || b.kind === "pipe") {
           this.lastSafePos = { x: clamp(this.x, b.x + 4, b.x + b.w - this.w - 4), y: b.y - this.h };
         }
-      } else if (this.vy < 0) {
-        this.y = b.y + b.h;
+      },
+      onCeiling: (b) => {
         this.vy = 45;
         game.bumpBlock(b);
-      }
-    }
+      },
+    });
 
     // Pit fall recovery
     if (this.y > HEIGHT + 44) {
@@ -1032,17 +1040,6 @@ class Monster {
     }
   }
 
-  hasGroundAhead(dir) {
-    const probeX = dir > 0 ? this.x + this.w + 4 : this.x - 4;
-    const probeY = this.y + this.h + 4;
-    for (const b of game.solidBlocks()) {
-      if (probeX >= b.x && probeX <= b.x + b.w && probeY >= b.y && probeY <= b.y + b.h + 8) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   update(dt) {
     if (this.dead) return;
     this.animTime += dt;
@@ -1060,11 +1057,11 @@ class Monster {
     if (this.boss) {
       this.updateBoss(dt, dxToPlayer, distToPlayer);
     } else if (this.type === "fire") {
-      this.updateFireBird(dt, dxToPlayer, pCenter, mCenter, distToPlayer);
+      this.updateFireBat(dt, dxToPlayer, pCenter, mCenter, distToPlayer);
     } else if (this.type === "grass") {
       this.updateGrassBush(dt, dxToPlayer, distToPlayer);
     } else {
-      this.updateWaterSlime(dt, dxToPlayer, pCenter, distToPlayer);
+      this.updateWaterDroplet(dt, dxToPlayer, pCenter, distToPlayer);
     }
 
     // Player contact & Mario Stomp check!
@@ -1112,7 +1109,7 @@ class Monster {
     this.movePlatformBody(dt, false);
   }
 
-  updateFireBird(dt, dxToPlayer, pCenter, mCenter, distToPlayer) {
+  updateFireBat(dt, dxToPlayer, pCenter, mCenter, distToPlayer) {
     if (this.dashState === "ready") {
       // Hover & patrol horizontally
       this.x += this.vx * dt;
@@ -1181,7 +1178,7 @@ class Monster {
     } else if (this.burrowState === "underground") {
       // Crawl underground along the platform toward the player
       const step = Math.sign(dxToPlayer || 1) * 76;
-      if (this.hasGroundAhead(Math.sign(step))) {
+      if (hasGroundAhead(this, Math.sign(step))) {
         this.x += step * dt;
       }
       this.burrowTimer -= dt;
@@ -1203,7 +1200,7 @@ class Monster {
     }
   }
 
-  updateWaterSlime(dt, dxToPlayer, pCenter, distToPlayer) {
+  updateWaterDroplet(dt, dxToPlayer, pCenter, distToPlayer) {
     if (this.rainState === "ready") {
       this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
       this.hopTimer -= dt;
@@ -1251,44 +1248,10 @@ class Monster {
   }
 
   movePlatformBody(dt, turnAtEdges = true) {
-    let turned = false;
-    if (turnAtEdges && this.onGround && !this.hasGroundAhead(Math.sign(this.vx || 1))) {
-      turned = true;
-    }
-
-    this.x += this.vx * dt;
-    this.x = clamp(this.x, 0, game.levelWidth - this.w);
-    for (const b of game.solidBlocks()) {
-      if (b.oneWay) continue;
-      if (rectsOverlap(this, b)) {
-        if (this.vx > 0) this.x = b.x - this.w;
-        else if (this.vx < 0) this.x = b.x + b.w;
-        turned = true;
-      }
-    }
-
-    const prevBottom = this.y + this.h;
-    this.y += this.vy * dt;
-    this.onGround = false;
-    for (const b of game.solidBlocks()) {
-      if (!rectsOverlap(this, b)) continue;
-      if (b.oneWay) {
-        if (this.vy >= 0 && prevBottom <= b.y + 10) {
-          this.y = b.y - this.h;
-          this.vy = 0;
-          this.onGround = true;
-        }
-      } else if (this.vy >= 0) {
-        this.y = b.y - this.h;
-        this.vy = 0;
-        this.onGround = true;
-      } else {
-        this.y = b.y + b.h;
-        this.vy = 0;
-      }
-    }
+    const edgeTurn = turnAtEdges && this.onGround && !hasGroundAhead(this, Math.sign(this.vx || 1));
+    const hitWall = movePlatformEntity(this, dt, { clampToLevel: true });
     if (this.y > HEIGHT + 60) this.dead = true;
-    return turned;
+    return edgeTurn || hitWall;
   }
 
   draw() {
@@ -1370,7 +1333,7 @@ class Ally {
     this.health = this.maxHealth;
     this.dead = false;
     this.animTime = rand(0, 6);
-    this.attackCooldown = 0.2;
+    this.attackCooldown = 0.6;
     this.summonLife = summonLife;
   }
 
@@ -1396,16 +1359,16 @@ class Ally {
     const pCenter = center(game.player);
     const aCenter = center(this);
     if (Math.hypot(pCenter.x - aCenter.x, pCenter.y - aCenter.y) > 520) {
-      this.x = game.player.x - game.player.facingDir * 34;
+      this.x = game.player.x - game.player.facingDir * 44;
       this.y = game.player.y;
       this.vx = 0;
       this.vy = 0;
       game.particles.burst(center(this), ELEMENT_COLORS[this.type], 8, 90);
     }
 
-    // Find nearest targetable monster within 320px
+    // Find nearest targetable monster within a calm range so the player can reach and tame foes first
     let target = null;
-    let bestDist = 320;
+    let bestDist = 190;
     for (const m of game.monsters) {
       if (m.dead || !m.canBeHit(this.type, false)) continue;
       const d = Math.hypot(center(m).x - aCenter.x, center(m).y - aCenter.y);
@@ -1414,88 +1377,56 @@ class Ally {
 
     const goal = target
       ? center(target)
-      : { x: pCenter.x - game.player.facingDir * 44, y: pCenter.y - (this.type === "fire" ? 24 : 0) };
+      : { x: pCenter.x - game.player.facingDir * 56, y: pCenter.y - (this.type === "fire" ? 26 : 0) };
 
     const dx = goal.x - aCenter.x;
     const dy = goal.y - aCenter.y;
     this.facingDir = dx >= 0 ? 1 : -1;
 
     if (this.type === "fire") {
-      // Flying firebird ally smoothly swoops alongside the mage
+      // Flying bat ally gently hovers behind the mage and moves slowly toward foes
       const len = Math.max(1, Math.hypot(dx, dy));
-      const speed = target ? 195 : 175;
-      if (len > (target ? 16 : 24)) {
+      const speed = target ? 92 : 115;
+      if (len > (target ? 18 : 26)) {
         this.x += (dx / len) * speed * dt;
         this.y += (dy / len) * speed * dt;
       } else {
         this.y += Math.sin(this.animTime * 5) * 14 * dt;
       }
     } else {
-      // Ground platformer ally hops & follows!
-      if (Math.abs(dx) > (target ? 14 : 26)) {
-        this.vx = Math.sign(dx) * (target ? 170 : 190);
+      // Ground platformer ally trots calmly so it doesn't outrun the player
+      if (Math.abs(dx) > (target ? 16 : 28)) {
+        this.vx = Math.sign(dx) * (target ? 88 : 115);
       } else {
         this.vx *= 0.7;
       }
-      if (this.onGround && (dy < -36 || (!this.hasGroundAhead(Math.sign(this.vx || 1)) && Math.abs(this.vx) > 20))) {
+      if (this.onGround && (dy < -36 || (!hasGroundAhead(this, Math.sign(this.vx || 1), 8, 6) && Math.abs(this.vx) > 20))) {
         this.vy = -585;
       }
       this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
       this.moveBody(dt);
     }
 
-    // Attack nearby hostile monster
+    // Attack nearby hostile monster at a measured pace so the mage has time to tame
     if (target && this.attackCooldown <= 0) {
-      if (rectsOverlap(this, target) || bestDist < 36) {
-        target.takeDamage(20, this.type, false);
-        this.attackCooldown = 0.72;
-      } else if (bestDist < 190) {
+      if (rectsOverlap(this, target) || bestDist < 34) {
+        target.takeDamage(14, this.type, false);
+        this.attackCooldown = 1.15;
+      } else if (bestDist < 125) {
         const len = Math.max(1, Math.hypot(dx, dy));
-        game.spells.push(new Spell(aCenter.x - 7, aCenter.y - 7, (dx / len) * 340, (dy / len) * 340, this.type, 16, 210, "ally", false, false));
-        this.attackCooldown = 1.05;
+        game.spells.push(new Spell(aCenter.x - 7, aCenter.y - 7, (dx / len) * 280, (dy / len) * 280, this.type, 11, 150, "ally", false, false));
+        this.attackCooldown = 1.65;
       }
     }
-  }
-
-  hasGroundAhead(dir) {
-    const probeX = dir > 0 ? this.x + this.w + 8 : this.x - 8;
-    const probeY = this.y + this.h + 6;
-    for (const b of game.solidBlocks()) {
-      if (probeX >= b.x && probeX <= b.x + b.w && probeY >= b.y && probeY <= b.y + b.h + 8) return true;
-    }
-    return false;
   }
 
   moveBody(dt) {
-    this.x = clamp(this.x + this.vx * dt, 0, game.levelWidth - this.w);
-    for (const b of game.solidBlocks()) {
-      if (b.oneWay) continue;
-      if (rectsOverlap(this, b)) {
-        if (this.vx > 0) this.x = b.x - this.w;
-        else if (this.vx < 0) this.x = b.x + b.w;
+    movePlatformEntity(this, dt, {
+      clampToLevel: true,
+      onWall: () => {
         if (this.onGround) this.vy = -560; // hop over obstacle!
-      }
-    }
-    const prevBottom = this.y + this.h;
-    this.y += this.vy * dt;
-    this.onGround = false;
-    for (const b of game.solidBlocks()) {
-      if (!rectsOverlap(this, b)) continue;
-      if (b.oneWay) {
-        if (this.vy >= 0 && prevBottom <= b.y + 10) {
-          this.y = b.y - this.h;
-          this.vy = 0;
-          this.onGround = true;
-        }
-      } else if (this.vy >= 0) {
-        this.y = b.y - this.h;
-        this.vy = 0;
-        this.onGround = true;
-      } else {
-        this.y = b.y + b.h;
-        this.vy = 0;
-      }
-    }
+      },
+    });
     if (this.y > HEIGHT + 40) {
       this.x = game.player.x;
       this.y = game.player.y - 10;
@@ -1512,105 +1443,27 @@ class Ally {
 }
 
 function drawCreatureSprite(type, x, y, w, h, facing, t, flags = {}) {
+  if (window.PixelCreatures) {
+    window.PixelCreatures.drawPixelCreature(ctx, type, {
+      x,
+      y,
+      w,
+      h,
+      facing,
+      time: t,
+      hurt: flags.hurt,
+      dashing: flags.dashing,
+      windup: flags.windup,
+      boss: flags.boss,
+      ally: flags.ally,
+    });
+    return;
+  }
+
+  // Minimal fallback if PixelCreatures isn't loaded
   ctx.save();
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-
-  if (flags.ally) {
-    ctx.strokeStyle = "#ffe066";
-    ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.7;
-    ctx.beginPath();
-    ctx.ellipse(cx, y + h, w * 0.45, 4, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-  }
-
-  if (flags.hurt) ctx.filter = "brightness(2)";
-
-  if (type === "fire") {
-    // Pixel-art Flame Bird (or fiery Guardian boss)
-    const wing = Math.sin(t * 14) * (flags.boss ? 8 : 5);
-    ctx.fillStyle = "#1b141a";
-    ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-    ctx.fillStyle = flags.dashing ? "#fff3bf" : "#e8590c";
-    ctx.fillRect(x + 2, y + 4, w - 4, h - 6);
-    ctx.fillStyle = "#ff922b";
-    ctx.fillRect(x + 4, y + 6, w - 8, h - 10);
-    ctx.fillStyle = "#ffd43b";
-    ctx.fillRect(x + Math.round(w * 0.25), y + 1, Math.round(w * 0.5), 6); // flame crest
-    // Flapping wings
-    ctx.fillStyle = "#ff6b35";
-    ctx.fillRect(x - 4, Math.round(cy - 4 + wing), 6, 8);
-    ctx.fillRect(x + w - 2, Math.round(cy - 4 - wing), 6, 8);
-    // Beak & eyes
-    const eyeX = facing > 0 ? x + w - 10 : x + 4;
-    ctx.fillStyle = "#1b141a";
-    ctx.fillRect(eyeX, y + Math.round(h * 0.36), 4, 4);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(eyeX + 1, y + Math.round(h * 0.36), 2, 2);
-    ctx.fillStyle = "#ffd43b";
-    ctx.fillRect(facing > 0 ? x + w - 3 : x - 3, y + Math.round(h * 0.46), 6, 4);
-
-    if (flags.windup) {
-      ctx.fillStyle = "#ffe066";
-      ctx.font = "bold 18px monospace";
-      ctx.fillText("!", cx - 4, y - 8);
-    }
-  } else if (type === "water") {
-    // Bouncy pixel Water Slime
-    const squish = Math.sin(t * 7) * 2;
-    ctx.fillStyle = "#1b141a";
-    ctx.fillRect(x + 1, y + 3 + squish, w - 2, h - 3 - squish);
-    ctx.fillStyle = "#1c7ed6";
-    ctx.fillRect(x + 2, y + 4 + squish, w - 4, h - 5 - squish);
-    ctx.fillStyle = "#4dabf7";
-    ctx.fillRect(x + 4, y + 5 + squish, w - 8, Math.round((h - 8) * 0.65));
-    ctx.fillStyle = "#d0ebff";
-    ctx.fillRect(x + 6, y + 7 + squish, 5, 4);
-    // Eyes
-    const ex = facing > 0 ? x + Math.round(w * 0.45) : x + 5;
-    ctx.fillStyle = "#1b141a";
-    ctx.fillRect(ex, y + Math.round(h * 0.48), 4, 5);
-    ctx.fillRect(ex + 7, y + Math.round(h * 0.48), 4, 5);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(ex + 1, y + Math.round(h * 0.48) + 1, 2, 2);
-    ctx.fillRect(ex + 8, y + Math.round(h * 0.48) + 1, 2, 2);
-  } else {
-    // Walking Pixel Grass Bush
-    const step = Math.round(Math.sin(t * 10) * 2);
-    // Root feet
-    ctx.fillStyle = "#5c3d24";
-    ctx.fillRect(x + 5, y + h - 5 + step, 5, 5);
-    ctx.fillRect(x + w - 10, y + h - 5 - step, 5, 5);
-    // Leafy body
-    ctx.fillStyle = "#1b141a";
-    ctx.fillRect(x + 1, y + 1, w - 2, h - 5);
-    ctx.fillStyle = "#2b8a3e";
-    ctx.fillRect(x + 2, y + 2, w - 4, h - 7);
-    ctx.fillStyle = "#51cf66";
-    ctx.fillRect(x + 4, y + 3, w - 8, Math.round((h - 10) * 0.6));
-    ctx.fillStyle = "#a9e34b";
-    ctx.fillRect(x + 6, y + 4, 6, 4);
-    // Eyes
-    const ex = facing > 0 ? x + Math.round(w * 0.45) : x + 5;
-    ctx.fillStyle = "#fff3bf";
-    ctx.fillRect(ex, y + Math.round(h * 0.42), 4, 4);
-    ctx.fillRect(ex + 7, y + Math.round(h * 0.42), 4, 4);
-    ctx.fillStyle = "#1b141a";
-    ctx.fillRect(ex + 1, y + Math.round(h * 0.42) + 1, 2, 2);
-    ctx.fillRect(ex + 8, y + Math.round(h * 0.42) + 1, 2, 2);
-  }
-
-  if (flags.boss) {
-    // Crown on the Wildwood Guardian Boss!
-    ctx.fillStyle = "#ffd43b";
-    ctx.fillRect(cx - 12, y - 9, 24, 7);
-    ctx.fillRect(cx - 12, y - 13, 5, 5);
-    ctx.fillRect(cx - 2, y - 14, 5, 6);
-    ctx.fillRect(cx + 7, y - 13, 5, 5);
-  }
-
+  ctx.fillStyle = ELEMENT_COLORS[type] || "#77d353";
+  ctx.fillRect(x, y, w, h);
   ctx.restore();
 }
 
@@ -1631,7 +1484,6 @@ class Game {
     this.maxTameSlots = 5;
     this.allies = [];
     this.buffs = { fire: 0, water: 0, grass: 0, ace: 0, upgrade: 0, upgradeMode: "spread" };
-    this.player = new Player(96, 460);
     this.loadLevel(1, true);
     this.state = "start";
     this.updateGuideUI();

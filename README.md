@@ -40,6 +40,7 @@ Wild-Mage/
   index.html
   style.css
   pixel-avatar.js     # Customizable 24x32 animated pixel-art wizard renderer
+  pixel-creatures.js  # Animated pixel-art creatures (leafy bush, glowing red bat, foamy droplet)
   levels.js           # Handcrafted World 1-1, 1-2, 1-3 side-scrolling stages
   game.js             # Mario-style 2D platformer engine, physics, combat & HUD
   wizard-player.js    # Wizard Creator integration & localStorage persistence

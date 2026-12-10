@@ -39,7 +39,7 @@ function createPlatformerWorld() {
     performance: { now: () => 0 },
   };
   vm.createContext(sandbox);
-  for (const file of ['pixel-avatar.js', 'levels.js', 'game.js']) {
+  for (const file of ['pixel-avatar.js', 'pixel-creatures.js', 'levels.js', 'game.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), sandbox, { filename: file });
   }
   vm.runInContext('this.api = { game, Player, Monster, Ally, Pickup, Coin, EnergyOrb, Spell, AreaAttack, keys, attackHolds, selectSkill };', sandbox);
@@ -182,4 +182,25 @@ test('reaching the flagpole clears World 1-1 and advances to World 1-2, while Wo
   game.player.x = game.levelData.goalX + 4;
   game.update(1 / 60);
   assert.equal(game.state, 'stageclear', 'flagpole unlocks after Guardian is defeated');
+});
+
+test('PixelCreatures builds distinct animated grids for leafy bush, glowing red bat, and foamy water droplet', () => {
+  const PixelCreatures = require('../pixel-creatures.js');
+  const serialize = g => g.map(r => r.map(c => c || '.').join(',')).join('\n');
+
+  const grass0 = serialize(PixelCreatures.buildCreatureGrid('grass', 0));
+  const grass1 = serialize(PixelCreatures.buildCreatureGrid('grass', 1));
+  const bat0 = serialize(PixelCreatures.buildCreatureGrid('fire', 0, false));
+  const bat2 = serialize(PixelCreatures.buildCreatureGrid('fire', 2, false));
+  const batDash = serialize(PixelCreatures.buildCreatureGrid('fire', 0, true));
+  const water0 = serialize(PixelCreatures.buildCreatureGrid('water', 0));
+  const water1 = serialize(PixelCreatures.buildCreatureGrid('water', 1));
+
+  assert.notEqual(grass0, grass1, 'leafy bush animates across frames');
+  assert.notEqual(bat0, bat2, 'glowing red bat flaps wings across frames');
+  assert.notEqual(bat0, batDash, 'dashing bat switches to fireball comet');
+  assert.notEqual(water0, water1, 'foamy water droplet wobbles and bubbles');
+  assert.notEqual(grass0, bat0);
+  assert.notEqual(grass0, water0);
+  assert.notEqual(bat0, water0);
 });
