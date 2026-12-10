@@ -11,26 +11,14 @@ const muteButton = document.getElementById("muteButton");
 const pauseButton = document.getElementById("pauseButton");
 const pauseScreen = document.getElementById("pauseScreen");
 const resumeButton = document.getElementById("resumeButton");
+const levelCompleteScreen = document.getElementById("levelCompleteScreen");
+const nextLevelButton = document.getElementById("nextLevelButton");
 const spellButtons = [...document.querySelectorAll("[data-skill]")];
-
-function selectSkill(index) {
-  game.player.selectedSkill = index;
-  spellButtons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
-}
-
-function setPaused(paused) {
-
-  if (game.state !== "playing" && game.state !== "paused") return;
-  game.state = paused ? "paused" : "playing";
-  clearInput();
-  pauseScreen.classList.toggle("hidden", !paused);
-  pauseButton.innerHTML = paused ? "Resume <kbd>Esc</kbd>" : "Pause <kbd>Esc</kbd>";
-  (paused ? resumeButton : canvas).focus({ preventScroll: true });
-}
 
 const WIDTH = canvas.width;
 const HEIGHT = canvas.height;
 const TILE = 32;
+
 const ELEMENTS = ["fire", "water", "grass"];
 const ELEMENT_COLORS = {
   fire: "#ff6b35",
@@ -38,27 +26,42 @@ const ELEMENT_COLORS = {
   grass: "#77d353",
   tame: "#f2dc6d",
 };
+
 const SKILLS = [
-  { key: "f", name: "Fire", element: "fire", damage: 26, cooldown: 390, range: 130 },
-  { key: "d", name: "Water", element: "water", damage: 26, cooldown: 390, range: 100 },
-  { key: "s", name: "Grass", element: "grass", damage: 26, cooldown: 390, range: 150 },
-  { key: "a", name: "Tame", element: "tame", damage: 0, cooldown: 850, range: 80 },
+  { key: "f", name: "Fire",  element: "fire",  damage: 26, cooldown: 0.34, range: 260 },
+  { key: "d", name: "Water", element: "water", damage: 26, cooldown: 0.34, range: 230 },
+  { key: "s", name: "Grass", element: "grass", damage: 26, cooldown: 0.34, range: 270 },
+  { key: "a", name: "Tame",  element: "tame",  damage: 0,  cooldown: 0.65, range: 170 },
 ];
 
-const ENERGY_PER_CHARGE = 3;
-const MAX_CHARGES = 3;
-const ITEM_DROP_CHANCE = 0.1;
+const ENERGY_PER_CHARGE = 1;
+const MAX_ENERGY = 5;
+const CHARGE_HOLD_SECONDS = 0.5;
+const CHARGED_RANGE_MULTIPLIER = 1.5;
 const PICKUP_LIFETIME = 10;
+const ITEM_DROP_CHANCE = 0.25;
+
+// Mario-style platforming physics tuning
+const GRAVITY = 1380;
+const MAX_FALL_SPEED = 650;
+const PLAYER_ACCEL = 1450;
+const PLAYER_AIR_ACCEL = 980;
+const PLAYER_FRICTION = 1650;
+const PLAYER_MAX_SPEED = 248;
+const JUMP_VELOCITY = -570;
+const STOMP_BOUNCE_LOW = -360;
+const STOMP_BOUNCE_HIGH = -515;
+const COYOTE_TIME = 0.11;
+const JUMP_BUFFER_TIME = 0.12;
+
 const keys = new Set();
 const attackHolds = new Map();
-const CHARGE_HOLD_SECONDS = 0.5;
 let game;
 let lastTime = 0;
 let soundMuted = true;
 
 const rand = (min, max) => Math.random() * (max - min) + min;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const center = (entity) => ({ x: entity.x + entity.w / 2, y: entity.y + entity.h / 2 });
 
 function strongAgainst(attacker, defender) {
@@ -73,609 +76,72 @@ function rectsOverlap(a, b) {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
+function selectSkill(index) {
+  if (!game?.player) return;
+  game.player.selectedSkill = clamp(index, 0, SKILLS.length - 1);
+  spellButtons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === game.player.selectedSkill)));
+}
+
+function clearInput() {
+  keys.clear();
+  attackHolds.clear();
+}
+
+function setPaused(paused) {
+  if (!game || (game.state !== "playing" && game.state !== "paused")) return;
+  game.state = paused ? "paused" : "playing";
+  clearInput();
+  pauseScreen?.classList.toggle("hidden", !paused);
+  if (pauseButton) pauseButton.innerHTML = paused ? "Resume <kbd>Esc</kbd>" : "Pause <kbd>Esc</kbd>";
+  (paused ? resumeButton : canvas)?.focus({ preventScroll: true });
+}
+
+// Approved charged-attack sprites (graceful fallback if unavailable)
+const CHARGED_SPRITES = {};
+if (typeof Image !== "undefined") {
+  for (const [el, src] of [
+    ["grass", "assets/effects/grass-charged-ring.webp"],
+    ["fire", "assets/effects/fire-charged-ring.svg"],
+    ["water", "assets/effects/water-charged-ring.svg"],
+  ]) {
+    const img = new Image();
+    img.src = src;
+    CHARGED_SPRITES[el] = img;
+  }
+}
+
 class AudioBlips {
   constructor() {
     this.ctx = null;
   }
 
-  play(freq, duration = 0.06, type = "square") {
+  play(freq, duration = 0.08, type = "square", slideTo = null) {
     if (soundMuted) return;
-    this.ctx ||= new (window.AudioContext || window.webkitAudioContext)();
+    const AudioCtx = typeof window !== "undefined" && (window.AudioContext || window.webkitAudioContext);
+    if (!AudioCtx) return;
+    this.ctx ||= new AudioCtx();
+    const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = type;
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.03, this.ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+    gain.gain.setValueAtTime(0.035, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
     osc.connect(gain).connect(this.ctx.destination);
-    osc.start();
-    osc.stop(this.ctx.currentTime + duration);
-  }
-}
-
-class Player {
-  constructor(x, y) {
-    this.x = x;
-    this.y = y;
-    this.w = 24;
-    this.h = 28;
-    this.speed = 154;
-    this.maxHealth = 120;
-    this.health = this.maxHealth;
-    this.coins = 0;
-    this.selectedSkill = 0;
-    this.cooldown = 0;
-    this.invulnerable = 0;
-    this.facing = { x: 1, y: 0 };
+    osc.start(now);
+    osc.stop(now + duration);
   }
 
-  update(dt) {
-    let dx = 0;
-    let dy = 0;
-    if (keys.has("arrowup")) dy -= 1;
-    if (keys.has("arrowdown")) dy += 1;
-    if (keys.has("arrowleft")) dx -= 1;
-    if (keys.has("arrowright")) dx += 1;
-    if (dx || dy) {
-      this.walkTime = (this.walkTime || 0) + dt * 10;
-      const length = Math.hypot(dx, dy);
-      dx /= length;
-      dy /= length;
-      this.facing = { x: dx, y: dy };
-      moveActor(this, dx * this.speed * dt, dy * this.speed * dt);
-    }
-    this.cooldown = Math.max(0, this.cooldown - dt);
-    this.invulnerable = Math.max(0, this.invulnerable - dt);
+  jump() { this.play(260, 0.12, "square", 560); }
+  coin() { this.play(988, 0.06, "square"); setTimeout(() => this.play(1319, 0.14, "square"), 55); }
+  bump() { this.play(160, 0.09, "triangle", 110); }
+  stomp() { this.play(320, 0.09, "square", 640); }
+  powerup() {
+    [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.play(f, 0.09, "triangle"), i * 55));
   }
-
-  takeDamage(amount, element) {
-    if (game.buffs.ace > 0 || game.buffs[element] > 0) return;
-    if (this.invulnerable > 0 || game.state !== "playing") return;
-    this.health = Math.max(0, this.health - amount);
-    this.invulnerable = 0.55;
-    game.floaters.push(new Floater(this.x, this.y - 8, `-${amount}`, "#ff7373"));
-    game.particles.burst(center(this), "#ff7373", 10);
-    game.audio.play(96, 0.08, "sawtooth");
-    if (this.health <= 0) game.end();
-  }
-
-  draw() {
-    const blink = this.invulnerable > 0 && Math.floor(performance.now() / 90) % 2 === 0;
-    if (blink) return;
-    const x = Math.round(this.x);
-    const y = Math.round(this.y);
-    const sprite=window.MageAvatar?.sprite;
-    if(sprite){
-      const h=54,w=h*sprite.naturalWidth/sprite.naturalHeight;
-      const bob=Math.sin(this.walkTime||0)*1.4;
-      ctx.save();ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
-      ctx.fillStyle='#10221c80';ctx.beginPath();ctx.ellipse(x+this.w/2,y+this.h-1,15,5,0,0,Math.PI*2);ctx.fill();
-      ctx.drawImage(sprite,x+this.w/2-w/2,y+this.h-h+bob,w,h);
-      ctx.fillStyle=ELEMENT_COLORS[SKILLS[this.selectedSkill].element];ctx.beginPath();ctx.arc(x+this.w/2+this.facing.x*20,y+12+this.facing.y*15,3,0,Math.PI*2);ctx.fill();ctx.restore();
-    }else drawMage(x, y, this.facing, this.walkTime || 0, ELEMENT_COLORS[SKILLS[this.selectedSkill].element]);
-  }
-}
-
-class Monster {
-  constructor(x, y, type) {
-    this.x = x;
-    this.y = y;
-    this.w = 25;
-    this.h = 23;
-    this.type = type;
-    this.maxHealth = 80;
-    this.health = this.maxHealth;
-    this.speed = rand(18, 30);
-    this.damage = type === "fire" ? 15 : 5;
-    this.attackCooldown = rand(0.1, 0.8);
-    this.dead = false;
-    this.spawnGlow = 0.5;
-    this.animationTime = rand(0, 6);
-    this.burrowState = "surface";
-    this.burrowTimer = rand(3, 5);
-    this.trail = [];
-    this.dashState = "ready";
-    this.dashTimer = rand(2.5, 4.5);
-    this.dashDirection = { x: 1, y: 0 };
-    this.dashHits = new Set();
-    this.rainState="ready";this.rainTimer=6;this.rainTarget=null;
-  }
-
-  get underground() {
-    return this.burrowState === "underground" || this.burrowState === "warning";
-  }
-
-  canBeHit(element, ace = false) {
-    if(ace) return true;
-    if(this.rainState==="vanished" || this.rainState==="falling")return false;
-    if (this.underground) return element === "grass";
-    return this.dashState !== "dashing" || element === "water";
-  }
-
-  finishDash(quenched = false) {
-    this.dashState = "recovery";
-    this.dashTimer = quenched ? 1.4 : 0.9;
-    this.attackCooldown = this.dashTimer;
-    if (quenched) {
-      game.particles.burst(center(this), "#b7edff", 22);
-      game.floaters.push(new Floater(this.x - 15, this.y - 16, "Quenched!", "#b7edff"));
-    }
-  }
-
-  updateDash(dt, target) {
-    if (this.dashState === "ready") {
-      this.dashTimer -= dt;
-      if (this.dashTimer > 0) return false;
-      const from = center(this), to = center(target);
-      const length = Math.hypot(to.x - from.x, to.y - from.y);
-      this.dashDirection = length > 0 ? { x: (to.x - from.x) / length, y: (to.y - from.y) / length } : { x: 1, y: 0 };
-      this.dashState = "windup";
-      this.dashTimer = 0.7;
-      return true;
-    }
-    if (this.dashState === "windup") {
-      this.dashTimer -= dt;
-      if (this.dashTimer <= 0) {
-        this.dashState = "dashing";
-        this.dashTimer = 0.65;
-        this.dashHits.clear();
-        game.particles.burst(center(this), "#f9d76e", 16);
-      }
-      return true;
-    }
-    if (this.dashState === "dashing") {
-      // Short collision steps prevent the fast bird from skipping over a target.
-      const travel = Math.min(dt, this.dashTimer) * 420;
-      const steps = Math.max(1, Math.ceil(travel / 6));
-      for (let i = 0; i < steps; i++) {
-        const nextX = this.x + this.dashDirection.x * travel / steps;
-        const nextY = this.y + this.dashDirection.y * travel / steps;
-        moveActor(this, nextX-this.x, nextY-this.y);
-        for (const victim of [game.player, ...game.allies]) {
-          if (!victim.dead && !this.dashHits.has(victim) && rectsOverlap(this, victim)) {
-            this.dashHits.add(victim);
-            victim.takeDamage(20, "fire");
-          }
-        }
-        if (nextX !== this.x || nextY !== this.y) { this.finishDash(); break; }
-      }
-      if (this.dashState === "dashing") {
-        this.dashTimer -= dt;
-        if (this.dashTimer <= 0) this.finishDash();
-      }
-      return true;
-    }
-    this.dashTimer -= dt;
-    if (this.dashTimer <= 0) {
-      this.dashState = "ready";
-      this.dashTimer = rand(3, 5);
-    }
-    return true;
-  }
-
-  updateBurrow(dt, target) {
-    this.burrowTimer -= dt;
-    if (this.burrowState === "surface") {
-      if (this.burrowTimer <= 0) {
-        this.burrowState = "digging";
-        this.burrowTimer = 0.55;
-        game.particles.burst(center(this), "#aa8250", 10);
-      }
-      return false;
-    }
-    if (this.burrowState === "digging") {
-      if (this.burrowTimer <= 0) {
-        this.burrowState = "underground";
-        this.burrowTimer = 3;
-        this.trail = [];
-      }
-      return true;
-    }
-    if (this.burrowState === "underground") {
-      const from = center(this), to = center(target);
-      const distance = Math.hypot(to.x - from.x, to.y - from.y);
-      if (distance < 22 || this.burrowTimer <= 0) {
-        this.burrowState = "warning";
-        this.burrowTimer = 0.75;
-      } else {
-        const step = Math.min(distance, 100 * dt);
-        this.x = clamp(this.x + (to.x - from.x) / distance * step, 8, WIDTH - this.w - 8);
-        this.y = clamp(this.y + (to.y - from.y) / distance * step, 58, HEIGHT - this.h - 8);
-        const last = this.trail[this.trail.length - 1];
-        if (!last || Math.hypot(this.x - last.x, this.y - last.y) >= 7) {
-          this.trail.push({ x: this.x, y: this.y, life: 0.65 });
-        }
-      }
-      return true;
-    }
-    if (this.burrowState === "warning") {
-      if (this.burrowTimer <= 0) {
-        this.burrowState = "recovery";
-        Object.assign(this,game.freeSpot(this.x,this.y,this.w,this.h));
-        this.burrowTimer = 1.1;
-        this.attackCooldown = 1.1;
-        game.particles.burst(center(this), "#aa8250", 24);
-        game.particles.burst(center(this), "#a9ce65", 16);
-        game.floaters.push(new Floater(this.x - 12, this.y - 18, "Ambush!", "#e4c77d"));
-        for (const victim of [game.player, ...game.allies]) {
-          if (!victim.dead && dist(center(this), center(victim)) < 44) victim.takeDamage(14, "grass");
-        }
-      }
-      return true;
-    }
-    if (this.burrowTimer <= 0) {
-      this.burrowState = "surface";
-      this.burrowTimer = rand(4, 6);
-    }
-    return true;
-  }
-
-  beginRain(target) {
-    this.rainTarget={...center(target)};this.rainState="vanished";this.rainTimer=.8;
-    game.particles.burst(center(this),"#a7ecff",16);
-  }
-
-  updateRain(dt, allied=false) {
-    this.rainTimer-=dt;
-    if(this.rainState==="ready"){
-      if(this.rainTimer>0)return false;
-      this.beginRain(game.player);return true;
-    }
-    if(this.rainState==="vanished" && this.rainTimer<=0){this.rainState="falling";this.rainTimer=.5;}
-    else if(this.rainState==="falling" && this.rainTimer<=0){
-      const victims=allied?game.monsters:[game.player,...game.allies];
-      for(const victim of victims){
-        if(victim.dead || dist(center(victim),this.rainTarget)>52)continue;
-        if(allied)victim.takeDamage(36,"water");else victim.takeDamage(16,"water");
-      }
-      const p=game.freeSpot(this.rainTarget.x-this.w/2,this.rainTarget.y-this.h/2,this.w,this.h);
-      this.x=p.x;this.y=p.y;this.rainState="recovery";this.rainTimer=1;this.attackCooldown=1;
-      game.particles.burst(this.rainTarget,"#9ce8f5",24);
-    }else if(this.rainState==="recovery" && this.rainTimer<=0){this.rainState="ready";this.rainTimer=rand(5,8);}
-    return true;
-  }
-
-  update(dt) {
-    if (this.dead) return;
-    this.animationTime += dt * 7;
-    this.trail.forEach(point => point.life -= dt);
-    this.trail = this.trail.filter(point => point.life > 0);
-    this.spawnGlow = Math.max(0, this.spawnGlow - dt);
-    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
-    const playerCenter = center(game.player);
-    let target = game.player;
-    let targetCenter = playerCenter;
-
-    for (const ally of game.allies) {
-      if (dist(this, ally) < dist(this, target)) {
-        target = ally;
-        targetCenter = center(ally);
-      }
-    }
-
-    if (this.type === "water" && this.updateRain(dt)) return;
-    if (this.type === "grass" && this.updateBurrow(dt, target)) return;
-    if (this.type === "fire" && this.updateDash(dt, target)) return;
-
-    const selfCenter = center(this);
-    const d = Math.hypot(targetCenter.x - selfCenter.x, targetCenter.y - selfCenter.y);
-    if (d > 4) {
-      walkToward(this, targetCenter, this.speed * dt);
-    }
-
-    if (rectsOverlap(this, target) && this.attackCooldown <= 0) {
-      target.takeDamage(this.damage, this.type);
-      this.attackCooldown = 1.0;
-    }
-  }
-
-  takeDamage(amount, element, ace = false) {
-    if (this.dead || !this.canBeHit(element, ace)) return;
-    if (this.dashState === "dashing" && element === "water") this.finishDash(true);
-    const multiplier = (ace || strongAgainst(element, this.type)) ? 1.6 : 1;
-    const finalDamage = Math.round(amount * multiplier);
-    this.health -= finalDamage;
-    game.floaters.push(new Floater(this.x, this.y - 10, multiplier > 1 ? `${finalDamage}!` : `${finalDamage}`, multiplier > 1 ? "#fff176" : "#ffffff"));
-    game.particles.burst(center(this), ELEMENT_COLORS[element], multiplier > 1 ? 18 : 9);
-    if (this.health <= 0) this.defeat();
-  }
-
-  defeat() {
-    if (this.dead) return;
-    this.dead = true;
-    const count = Math.floor(rand(1, 6));
-    for (let i = 0; i < count; i++) {
-      const p=game.freeSpot(this.x + rand(-10,22),this.y + rand(-10,22),12,12);
-      game.coins.push(new Coin(p.x,p.y,1));
-    }
-    if (Math.random() < ITEM_DROP_CHANCE) {
-      const kind=["energy","shield","union","upgrade","ace"][Math.floor(Math.random()*5)];
-      const p=game.freeSpot(this.x,this.y,18,18);
-      if(kind==="energy") game.energyDrops.push(new EnergyOrb(p.x,p.y));
-      else game.pickups.push(new Pickup(p.x,p.y,kind,this.type));
-    }
-    game.audio.play(180, 0.08);
-  }
-
-  draw() {
-    const x = Math.round(this.x);
-    const y = Math.round(this.y);
-    if(this.rainState==="vanished" || this.rainState==="falling"){drawSlimeRain(this);return;}
-    if (this.dashState === "dashing") {
-      drawFireDash(this);
-      return;
-    }
-    if (this.dashState === "windup") drawDashWarning(this);
-    if (this.underground) {
-      drawBurrow(this);
-      return;
-    }
-    drawCreature(x, y, this.type, this.animationTime, this.burrowState === "digging");
-    drawHealthBar(this, "#ff5252");
-    if (this.spawnGlow > 0) {
-      ctx.strokeStyle = "#f6e58d";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x - 3, y - 3, this.w + 6, this.h + 6);
-    }
-  }
-}
-
-class Ally extends Monster {
-  constructor(monster) {
-    super(monster.x, monster.y, monster.type);
-    this.maxHealth = monster.maxHealth;
-    this.health = Math.max(28, monster.health);
-    this.speed = 88;
-    this.attackCooldown = 0;
-    this.special = null;
-  }
-
-  useSpecial() {
-    const target = game.monsters.filter(m => !m.dead && m.canBeHit(this.type)).sort((a,b) => dist(this,a)-dist(this,b))[0];
-    if (!target || this.dead || this.special) return false;
-    if (this.type === "water") {
-      this.beginRain(target);
-      this.special = { kind: "rain" };
-    } else {
-      const from = center(this), to = center(target), d = Math.hypot(to.x-from.x,to.y-from.y) || 1;
-      this.special = { kind: this.type, time: this.type === "fire" ? 0.65 : 0.9, direction: {x:(to.x-from.x)/d,y:(to.y-from.y)/d}, target, hits: new Set() };
-      if (this.type === "fire") { this.dashState = "dashing"; this.dashDirection = this.special.direction; }
-      else { this.burrowState = "underground"; this.trail = []; }
-    }
-    return true;
-  }
-
-  updateSpecial(dt) {
-    const s = this.special;
-    if(s.kind==="rain"){this.updateRain(dt,true);if(this.rainState==="ready")this.special=null;return;}
-    const duration = Math.min(dt, s.time);
-    s.time -= dt;
-    if (s.kind === "fire") {
-      const steps = Math.max(1, Math.ceil(420 * duration / 6));
-      for (let i=0;i<steps;i++) {
-        if (!moveActor(this,s.direction.x*420*duration/steps,s.direction.y*420*duration/steps)) { s.time=0; break; }
-        for (const m of game.monsters) if (!m.dead && !s.hits.has(m) && m.canBeHit("fire") && rectsOverlap(this,m)) { s.hits.add(m); m.takeDamage(36,"fire"); }
-      }
-    } else if (s.kind === "grass") {
-      if (!s.target.dead) {
-        const from=center(this),to=center(s.target),d=dist(from,to);
-        const step=Math.min(d,210*duration);
-        if(d>0){this.x=clamp(this.x+(to.x-from.x)/d*step,8,WIDTH-this.w-8);this.y=clamp(this.y+(to.y-from.y)/d*step,58,HEIGHT-this.h-8);}
-      }
-      this.trail.forEach(p=>p.life-=dt);this.trail=this.trail.filter(p=>p.life>0);
-      this.trail.push({x:this.x,y:this.y,life:0.3});
-      if(s.time<=0) game.areaAttacks.push(new AreaAttack(center(this),"grass",110,36));
-    }
-    if(s.time<=0){Object.assign(this,game.freeSpot(this.x,this.y,this.w,this.h));this.special=null;this.dashState="ready";this.burrowState="surface";this.attackCooldown=0.6;}
-  }
-
-  update(dt) {
-    if (this.dead) return;
-    if (this.summonLife !== undefined && (this.summonLife -= dt) <= 0) { this.dead=true; return; }
-    if (this.special) { this.animationTime += dt * 7; this.updateSpecial(dt); return; }
-    this.animationTime += dt * 7;
-    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
-    const target = game.monsters
-      .filter((monster) => !monster.dead && monster.canBeHit(this.type))
-      .sort((a, b) => dist(this, a) - dist(this, b))[0];
-
-    let destination = center(game.player);
-    if (target && dist(this, target) < 210) destination = center(target);
-    else {
-      destination.x += rand(-35, 35);
-      destination.y += rand(-35, 35);
-    }
-
-    const selfCenter = center(this);
-    const d = Math.hypot(destination.x - selfCenter.x, destination.y - selfCenter.y);
-    const pursuing = target && dist(this, target) < 210;
-    if (pursuing ? !rectsOverlap(this, target) : d > 38) {
-      walkToward(this, destination, this.speed * dt);
-    }
-
-    if (target && rectsOverlap(this, target) && this.attackCooldown <= 0) {
-      target.takeDamage(12, this.type);
-      this.attackCooldown = 0.85;
-    }
-  }
-
-  takeDamage(amount, attackerType) {
-    if(this.rainState==="vanished" || this.rainState==="falling")return;
-    if (strongAgainst(this.type, attackerType)) {
-      game.floaters.push(new Floater(this.x - 8, this.y - 8, "Immune", "#b7edff"));
-      return;
-    }
-    this.health = Math.max(0, this.health - Math.round(amount * 0.5));
-    if (this.health <= 0) this.dead = true;
-  }
-
-  draw() {
-    super.draw();
-    if(this.rainState==="vanished" || this.rainState==="falling")return;
-    ctx.strokeStyle = "#f2dc6d";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(Math.round(this.x) - 2, Math.round(this.y) - 2, this.w + 4, this.h + 4);
-  }
-}
-
-class Spell {
-  constructor(x, y, vx, vy, skill) {
-    this.x = x;
-    this.y = y;
-    this.vx = vx;
-    this.vy = vy;
-    this.skill = skill;
-    this.r = skill.element === "tame" ? 9 : 6;
-    this.life = skill.range / 420;
-    this.dead = false;
-    this.ace = game.buffs.ace > 0 && skill.element !== "tame";
-    this.explosive = game.buffs.upgrade > 0 && game.upgradeMode === "blast" && skill.element !== "tame";
-  }
-
-  update(dt) {
-    if(this.dead)return;
-    this.x += this.vx * dt;
-    this.y += this.vy * dt;
-    this.life -= dt;
-    if (this.life <= 0 || this.x < 0 || this.x > WIDTH || this.y < 0 || this.y > HEIGHT || game.obstacles.some(o=>rectsOverlap({x:this.x-this.r,y:this.y-this.r,w:this.r*2,h:this.r*2},o))) { this.dead=true; if(this.explosive)this.explode(); return; }
-
-    for (const monster of game.monsters) {
-      if (monster.dead || !monster.canBeHit(this.skill.element, this.ace) || Math.hypot(this.x - center(monster).x, this.y - center(monster).y) > this.r + 14) continue;
-      if (this.skill.element === "tame") game.tryTame(monster);
-      else if(this.explosive) this.explode();
-      else monster.takeDamage(this.skill.damage, this.skill.element, this.ace);
-      this.dead = true;
-      break;
-    }
-  }
-
-  explode() {
-    const blast=new AreaAttack({x:this.x,y:this.y},this.skill.element,75,this.skill.damage);
-    blast.ace=this.ace;game.areaAttacks.push(blast);
-  }
-
-  draw() {
-    ctx.fillStyle = ELEMENT_COLORS[this.skill.element];
-    ctx.fillRect(Math.round(this.x - this.r), Math.round(this.y - this.r), this.r * 2, this.r * 2);
-    ctx.fillStyle = "rgba(255,255,255,0.55)";
-    ctx.fillRect(Math.round(this.x - 2), Math.round(this.y - 2), 4, 4);
-  }
-}
-
-class Coin {
-  constructor(x, y, value) {
-    this.x = x;
-    this.y = y;
-    this.w = 12;
-    this.h = 12;
-    this.value = value;
-    this.spin = rand(0, Math.PI * 2);
-  }
-
-  update(dt) {
-    if (expirePickup(this, dt)) return;
-    this.spin += dt * 8;
-    if (rectsOverlap(this, game.player)) {
-      game.player.coins += this.value;
-      this.dead = true;
-      game.floaters.push(new Floater(this.x, this.y - 8, `+${this.value}`, "#ffd45c"));
-      game.audio.play(620, 0.04);
-    }
-  }
-
-  draw() {
-    const w = Math.max(4, Math.abs(Math.cos(this.spin)) * 10);
-    ctx.fillStyle = "#8a5a17";
-    ctx.fillRect(Math.round(this.x + 6 - w / 2), Math.round(this.y + 1), Math.round(w), 10);
-    ctx.fillStyle = "#ffd45c";
-    ctx.fillRect(Math.round(this.x + 6 - w / 2), Math.round(this.y), Math.round(w), 9);
-  }
-}
-
-class Treasure {
-  constructor(x, y) {
-    this.x = clamp(x, 20, WIDTH - 38);
-    this.y = clamp(y, 62, HEIGHT - 34);
-    this.w = 24;
-    this.h = 18;
-    this.opened = false;
-  }
-
-  update() {
-    if (!this.opened && rectsOverlap(this, game.player)) {
-      this.opened = true;
-      const value = Math.floor(rand(6, 13));
-      game.player.coins += value;
-      game.floaters.push(new Floater(this.x, this.y - 10, `+${value}`, "#ffd45c"));
-      game.particles.burst(center(this), "#ffd45c", 18);
-      game.audio.play(740, 0.09, "triangle");
-    }
-  }
-
-  draw() {
-    ctx.fillStyle = this.opened ? "#5a3520" : "#8f5427";
-    ctx.fillRect(Math.round(this.x), Math.round(this.y + 5), this.w, 13);
-    ctx.fillStyle = this.opened ? "#3b2518" : "#b47534";
-    ctx.fillRect(Math.round(this.x + 2), Math.round(this.y), this.w - 4, 8);
-    ctx.fillStyle = "#ffd45c";
-    ctx.fillRect(Math.round(this.x + 10), Math.round(this.y + 7), 5, 5);
-  }
-}
-
-class TameSlotItem {
-  constructor(x, y) {
-    this.x = clamp(x, 24, WIDTH - 40);
-    this.y = clamp(y, 66, HEIGHT - 40);
-    this.w = 22;
-    this.h = 22;
-    this.pulse = rand(0, Math.PI * 2);
-  }
-
-  update(dt) {
-    if (expirePickup(this, dt)) return;
-    this.pulse += dt * 5;
-    if (rectsOverlap(this, game.player)) {
-      game.tameSlots = Math.min(game.maxTameSlots, game.tameSlots + 1);
-      this.dead = true;
-      game.floaters.push(new Floater(this.x - 14, this.y - 8, "Slot +1", "#f2dc6d"));
-      game.particles.burst(center(this), "#f2dc6d", 26);
-      game.audio.play(900, 0.1, "triangle");
-    }
-  }
-
-  draw() {
-    const bob = Math.sin(this.pulse) * 3;
-    const x = Math.round(this.x);
-    const y = Math.round(this.y + bob);
-    ctx.fillStyle = "#7f5cff";
-    ctx.fillRect(x + 7, y + 2, 8, 18);
-    ctx.fillRect(x + 2, y + 7, 18, 8);
-    ctx.fillStyle = "#f2dc6d";
-    ctx.fillRect(x + 9, y + 4, 4, 14);
-    ctx.fillRect(x + 4, y + 9, 14, 4);
-  }
-}
-
-class Floater {
-  constructor(x, y, text, color) {
-    this.x = x;
-    this.y = y;
-    this.text = text;
-    this.color = color;
-    this.life = 0.85;
-  }
-
-  update(dt) {
-    this.y -= 30 * dt;
-    this.life -= dt;
-  }
-
-  draw() {
-    ctx.globalAlpha = clamp(this.life, 0, 1);
-    ctx.fillStyle = this.color;
-    ctx.font = "16px 'Courier New'";
-    ctx.fillText(this.text, Math.round(this.x), Math.round(this.y));
-    ctx.globalAlpha = 1;
+  fanfare() {
+    [523, 659, 784, 1046, 784, 1046].forEach((f, i) => setTimeout(() => this.play(f, 0.13, "square"), i * 95));
   }
 }
 
@@ -684,814 +150,2477 @@ class ParticleSystem {
     this.items = [];
   }
 
-  burst(origin, color, count) {
+  burst(pos, color, count = 10, speed = 150) {
     for (let i = 0; i < count; i++) {
+      const angle = rand(0, Math.PI * 2);
+      const mag = rand(speed * 0.25, speed);
       this.items.push({
-        x: origin.x,
-        y: origin.y,
-        vx: rand(-80, 80),
-        vy: rand(-80, 80),
+        x: pos.x,
+        y: pos.y,
+        vx: Math.cos(angle) * mag,
+        vy: Math.sin(angle) * mag - 40,
+        gravity: 340,
+        size: rand(3, 6),
         life: rand(0.22, 0.55),
+        maxLife: 0.55,
         color,
+      });
+    }
+  }
+
+  brickShatter(x, y) {
+    const colors = ["#b85d3b", "#8c3d23", "#d98154", "#5c2716"];
+    for (let i = 0; i < 8; i++) {
+      this.items.push({
+        x: x + (i % 2) * 14 + 4,
+        y: y + Math.floor(i / 4) * 14 + 4,
+        vx: (i % 2 === 0 ? -1 : 1) * rand(65, 160),
+        vy: rand(-340, -180),
+        gravity: 950,
+        size: 8,
+        life: 0.75,
+        maxLife: 0.75,
+        color: colors[i % colors.length],
       });
     }
   }
 
   update(dt) {
     for (const p of this.items) {
+      p.vy += (p.gravity || 0) * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
     }
-    this.items = this.items.filter((p) => p.life > 0);
+    this.items = this.items.filter(p => p.life > 0);
   }
 
   draw() {
     for (const p of this.items) {
-      ctx.globalAlpha = clamp(p.life * 2, 0, 1);
+      ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
       ctx.fillStyle = p.color;
-      ctx.fillRect(Math.round(p.x), Math.round(p.y), 4, 4);
+      ctx.fillRect(Math.round(p.x), Math.round(p.y), Math.round(p.size), Math.round(p.size));
     }
     ctx.globalAlpha = 1;
   }
 }
 
+class Floater {
+  constructor(x, y, text, color = "#fff6d6") {
+    this.x = x;
+    this.y = y;
+    this.text = text;
+    this.color = color;
+    this.life = 0.95;
+  }
+
+  update(dt) {
+    this.y -= 34 * dt;
+    this.life -= dt;
+  }
+
+  draw() {
+    ctx.save();
+    ctx.globalAlpha = clamp(this.life / 0.95, 0, 1);
+    ctx.font = "bold 13px 'Segoe UI', Arial, sans-serif";
+    ctx.fillStyle = "#101815";
+    ctx.fillText(this.text, Math.round(this.x + 1), Math.round(this.y + 1));
+    ctx.fillStyle = this.color;
+    ctx.fillText(this.text, Math.round(this.x), Math.round(this.y));
+    ctx.restore();
+  }
+}
+
+class Coin {
+  constructor(x, y, value = 1, ephemeral = false) {
+    this.x = x;
+    this.y = y;
+    this.w = 16;
+    this.h = 16;
+    this.value = value;
+    this.ephemeral = ephemeral;
+    this.life = ephemeral ? PICKUP_LIFETIME : Infinity;
+    this.vx = ephemeral ? rand(-75, 75) : 0;
+    this.vy = ephemeral ? rand(-240, -160) : 0;
+    this.dead = false;
+    this.bobOffset = rand(0, Math.PI * 2);
+  }
+
+  update(dt) {
+    if (this.ephemeral) {
+      this.life -= dt;
+      if (this.life <= 0) { this.dead = true; return; }
+      this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * 0.7 * dt);
+      movePickupBody(this, dt);
+    }
+    if (rectsOverlap(this, game.player)) {
+      this.dead = true;
+      game.player.coins += this.value;
+      game.particles.burst(center(this), "#f8dc6c", 6, 90);
+      game.audio.coin();
+    }
+  }
+
+  draw() {
+    if (this.ephemeral && this.life < 2.2 && Math.floor(this.life * 10) % 2 === 0) return;
+    const t = game.simTime * 5 + this.bobOffset;
+    const spin = Math.max(0.25, Math.abs(Math.cos(t)));
+    const cx = Math.round(this.x + this.w / 2);
+    const cy = Math.round(this.y + this.h / 2 + (this.ephemeral ? 0 : Math.sin(t * 0.6) * 2.5));
+    const rx = Math.max(2, Math.round(6 * spin));
+    ctx.save();
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(cx - rx - 1, cy - 7, rx * 2 + 2, 14);
+    ctx.fillStyle = "#f2c138";
+    ctx.fillRect(cx - rx, cy - 6, rx * 2, 12);
+    if (rx >= 3) {
+      ctx.fillStyle = "#fff1a8";
+      ctx.fillRect(cx - rx + 1, cy - 5, Math.max(1, rx - 1), 10);
+      ctx.fillStyle = "#c48418";
+      ctx.fillRect(cx, cy - 3, 1, 6);
+    }
+    ctx.restore();
+  }
+}
+
+class EnergyOrb {
+  constructor(x, y, ephemeral = true) {
+    this.x = x;
+    this.y = y;
+    this.w = 18;
+    this.h = 18;
+    this.ephemeral = ephemeral;
+    this.life = ephemeral ? PICKUP_LIFETIME : Infinity;
+    this.vx = 0;
+    this.vy = -210;
+    this.dead = false;
+  }
+
+  update(dt) {
+    if (this.ephemeral) {
+      this.life -= dt;
+      if (this.life <= 0) { this.dead = true; return; }
+    }
+    this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * 0.65 * dt);
+    movePickupBody(this, dt);
+    if (rectsOverlap(this, game.player) && game.energy < MAX_ENERGY) {
+      this.dead = true;
+      game.energy = Math.min(MAX_ENERGY, game.energy + 1);
+      game.floaters.push(new Floater(this.x - 10, this.y - 8, "+1 Energy Orb", "#d8b4ff"));
+      game.particles.burst(center(this), "#c084fc", 10, 120);
+      game.audio.powerup();
+    }
+  }
+
+  draw() {
+    if (this.ephemeral && this.life < 2.2 && Math.floor(this.life * 10) % 2 === 0) return;
+    const c = center(this);
+    const pulse = Math.sin(game.simTime * 7) * 1.5;
+    ctx.save();
+    ctx.fillStyle = "rgba(182, 118, 255, 0.32)";
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 11 + pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(Math.round(c.x - 6), Math.round(c.y - 6), 12, 12);
+    ctx.fillStyle = "#a855f7";
+    ctx.fillRect(Math.round(c.x - 5), Math.round(c.y - 5), 10, 10);
+    ctx.fillStyle = "#f3d9ff";
+    ctx.fillRect(Math.round(c.x - 3), Math.round(c.y - 3), 4, 4);
+    ctx.restore();
+  }
+}
+
+class TameSlotItem {
+  constructor(x, y, ephemeral = false) {
+    this.x = x;
+    this.y = y;
+    this.w = 24;
+    this.h = 24;
+    this.ephemeral = ephemeral;
+    this.life = ephemeral ? PICKUP_LIFETIME : Infinity;
+    this.vx = 0;
+    this.vy = -220;
+    this.dead = false;
+  }
+
+  update(dt) {
+    if (this.ephemeral) {
+      this.life -= dt;
+      if (this.life <= 0) { this.dead = true; return; }
+    }
+    this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * 0.65 * dt);
+    movePickupBody(this, dt);
+    if (rectsOverlap(this, game.player)) {
+      this.dead = true;
+      if (game.tameSlots < game.maxTameSlots) {
+        game.tameSlots += 1;
+        game.floaters.push(new Floater(this.x - 20, this.y - 10, "+1 Tame Slot!", "#88d4ff"));
+      } else {
+        game.player.coins += 10;
+        game.floaters.push(new Floater(this.x - 10, this.y - 10, "+10 Coins", "#f8dc6c"));
+      }
+      game.particles.burst(center(this), "#73bfff", 14, 140);
+      game.audio.powerup();
+    }
+  }
+
+  draw() {
+    const c = center(this);
+    const bob = Math.sin(game.simTime * 5) * 2;
+    ctx.save();
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(Math.round(c.x - 8), Math.round(c.y - 8 + bob), 16, 16);
+    ctx.fillStyle = "#69c4ff";
+    ctx.fillRect(Math.round(c.x - 7), Math.round(c.y - 7 + bob), 14, 14);
+    ctx.fillStyle = "#fff4bd";
+    ctx.fillRect(Math.round(c.x - 3), Math.round(c.y - 3 + bob), 6, 6);
+    ctx.restore();
+  }
+}
+
+class Pickup {
+  constructor(x, y, kind, element = "fire", ephemeral = true) {
+    this.x = x;
+    this.y = y;
+    this.w = 22;
+    this.h = 22;
+    this.kind = kind; // 'potion' | 'shield' | 'upgrade' | 'union' | 'ace'
+    this.element = element || "fire";
+    this.ephemeral = ephemeral;
+    this.life = ephemeral ? PICKUP_LIFETIME : Infinity;
+    this.vx = kind === "potion" ? 0 : 48;
+    this.vy = -240;
+    this.dead = false;
+  }
+
+  update(dt) {
+    if (this.ephemeral) {
+      this.life -= dt;
+      if (this.life <= 0) { this.dead = true; return; }
+    }
+    this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * 0.65 * dt);
+    const hitWall = movePickupBody(this, dt);
+    if (hitWall) this.vx = -this.vx;
+
+    if (!rectsOverlap(this, game.player)) return;
+
+    if (this.kind === "potion") {
+      if (game.player.health >= game.player.maxHealth) return;
+      game.player.health = Math.min(game.player.maxHealth, game.player.health + 35);
+      game.floaters.push(new Floater(this.x - 10, this.y - 10, "+35 HP", "#ff8787"));
+    } else if (this.kind === "shield") {
+      game.buffs[this.element] = 20;
+      game.floaters.push(new Floater(this.x - 20, this.y - 10, `${this.element.toUpperCase()} SHIELD!`, ELEMENT_COLORS[this.element]));
+    } else if (this.kind === "upgrade") {
+      game.buffs.upgrade = 1;
+      game.buffs.upgradeMode = Math.random() < 0.5 ? "spread" : "explode";
+      const label = game.buffs.upgradeMode === "spread" ? "3-WAY SPREAD!" : "EXPLOSIVE SPELLS!";
+      game.floaters.push(new Floater(this.x - 26, this.y - 10, label, "#ffe066"));
+    } else if (this.kind === "union") {
+      game.spawnRareUnion(this.element);
+      game.floaters.push(new Floater(this.x - 24, this.y - 10, `RARE UNION (${this.element})!`, ELEMENT_COLORS[this.element]));
+    } else if (this.kind === "ace") {
+      game.buffs.ace = 20;
+      game.floaters.push(new Floater(this.x - 16, this.y - 10, "ACE STAR MODE!", "#fff07c"));
+    }
+
+    this.dead = true;
+    game.particles.burst(center(this), "#fff09c", 14, 150);
+    game.audio.powerup();
+  }
+
+  draw() {
+    if (this.ephemeral && this.life < 2.2 && Math.floor(this.life * 10) % 2 === 0) return;
+    const x = Math.round(this.x);
+    const y = Math.round(this.y);
+    ctx.save();
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(x, y, this.w, this.h);
+
+    if (this.kind === "potion") {
+      ctx.fillStyle = "#e03131";
+      ctx.fillRect(x + 3, y + 6, 16, 13);
+      ctx.fillStyle = "#ff8787";
+      ctx.fillRect(x + 5, y + 8, 5, 6);
+      ctx.fillStyle = "#d9c3a3";
+      ctx.fillRect(x + 7, y + 2, 8, 4);
+    } else if (this.kind === "shield") {
+      const col = ELEMENT_COLORS[this.element] || "#66d9e8";
+      ctx.fillStyle = col;
+      ctx.fillRect(x + 3, y + 3, 16, 16);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(x + 7, y + 6, 8, 10);
+      ctx.fillStyle = col;
+      ctx.fillRect(x + 9, y + 8, 4, 6);
+    } else if (this.kind === "upgrade") {
+      ctx.fillStyle = "#ff922b";
+      ctx.fillRect(x + 2, y + 2, 18, 18);
+      ctx.fillStyle = "#fff3bf";
+      ctx.fillRect(x + 9, y + 4, 4, 14);
+      ctx.fillRect(x + 4, y + 9, 14, 4);
+    } else if (this.kind === "union") {
+      ctx.fillStyle = ELEMENT_COLORS[this.element] || "#74c0fc";
+      ctx.fillRect(x + 2, y + 2, 18, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 13px monospace";
+      ctx.fillText("5", x + 7, y + 16);
+    } else if (this.kind === "ace") {
+      ctx.fillStyle = "#ffd43b";
+      ctx.fillRect(x + 2, y + 2, 18, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(x + 9, y + 4, 4, 14);
+      ctx.fillRect(x + 5, y + 8, 12, 6);
+    }
+    ctx.restore();
+  }
+}
+
+function movePickupBody(body, dt) {
+  let hitWall = false;
+  body.x += (body.vx || 0) * dt;
+  for (const b of game.solidBlocks()) {
+    if (b.oneWay) continue;
+    if (rectsOverlap(body, b)) {
+      if (body.vx > 0) body.x = b.x - body.w;
+      else if (body.vx < 0) body.x = b.x + b.w;
+      hitWall = true;
+    }
+  }
+  const prevBottom = body.y + body.h;
+  body.y += (body.vy || 0) * dt;
+  for (const b of game.solidBlocks()) {
+    if (!rectsOverlap(body, b)) continue;
+    if (b.oneWay) {
+      if (body.vy >= 0 && prevBottom <= b.y + 8) {
+        body.y = b.y - body.h;
+        body.vy = 0;
+      }
+    } else {
+      if (body.vy >= 0) {
+        body.y = b.y - body.h;
+        body.vy = 0;
+      } else {
+        body.y = b.y + b.h;
+        body.vy = 0;
+      }
+    }
+  }
+  return hitWall;
+}
+
+class Spell {
+  constructor(x, y, vx, vy, element, damage, range, owner = "player", ace = false, explosive = false) {
+    this.x = x;
+    this.y = y;
+    this.w = 14;
+    this.h = 14;
+    this.vx = vx;
+    this.vy = vy;
+    this.element = element;
+    this.damage = damage;
+    this.range = range;
+    this.traveled = 0;
+    this.owner = owner;
+    this.ace = ace;
+    this.explosive = explosive;
+    this.dead = false;
+  }
+
+  update(dt) {
+    const stepX = this.vx * dt;
+    const stepY = this.vy * dt;
+    this.x += stepX;
+    this.y += stepY;
+    this.traveled += Math.hypot(stepX, stepY);
+
+    if (this.traveled >= this.range || this.x < -30 || this.x > game.levelWidth + 30 || this.y < -40 || this.y > HEIGHT + 40) {
+      this.dead = true;
+      return;
+    }
+
+    // Solid block collision
+    for (const b of game.solidBlocks()) {
+      if (b.oneWay) continue;
+      if (rectsOverlap(this, b)) {
+        if (b.kind === "brick" && b.breakable && (this.element === "fire" || this.ace || this.explosive)) {
+          game.shatterBrick(b);
+        }
+        if (this.explosive) this.triggerExplosion();
+        else game.particles.burst(center(this), ELEMENT_COLORS[this.element], 6, 95);
+        this.dead = true;
+        return;
+      }
+    }
+
+    // Monster collision
+    for (const monster of game.monsters) {
+      if (monster.dead || !rectsOverlap(this, monster)) continue;
+      if (this.element === "tame") {
+        if (this.owner === "player") game.attemptTame(monster);
+        this.dead = true;
+        return;
+      }
+      if (!monster.canBeHit(this.element, this.ace)) continue;
+
+      monster.takeDamage(this.damage, this.element, this.ace);
+      if (this.explosive) this.triggerExplosion();
+      this.dead = true;
+      return;
+    }
+  }
+
+  triggerExplosion() {
+    const boom = new AreaAttack(center(this), this.element, 78, Math.round(this.damage * 0.9), true);
+    boom.ace = this.ace;
+    game.areaAttacks.push(boom);
+  }
+
+  draw() {
+    const c = center(this);
+    const col = this.ace ? "#ffe066" : (ELEMENT_COLORS[this.element] || "#ffffff");
+    ctx.save();
+    ctx.fillStyle = col;
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(Math.round(c.x - 6), Math.round(c.y - 6), 12, 12);
+    ctx.fillStyle = col;
+    ctx.fillRect(Math.round(c.x - 5), Math.round(c.y - 5), 10, 10);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(Math.round(c.x - 2), Math.round(c.y - 2), 4, 4);
+    ctx.restore();
+  }
+}
+
+class AreaAttack {
+  constructor(origin, element, maxRadius, damage, explosiveUpgrade = false) {
+    this.x = origin.x;
+    this.y = origin.y;
+    this.element = element;
+    this.maxRadius = maxRadius;
+    this.damage = damage;
+    this.explosiveUpgrade = explosiveUpgrade;
+    this.charged = !explosiveUpgrade;
+    this.ace = false;
+    this.age = 0;
+    this.life = explosiveUpgrade ? 0.34 : 0.56;
+    this.hitTargets = new Set();
+    this.dead = false;
+  }
+
+  update(dt) {
+    this.age += dt;
+    const progress = clamp(this.age / this.life, 0, 1);
+    const radius = this.maxRadius * progress;
+
+    // Shatter nearby breakable bricks on charged blast!
+    if (this.charged) {
+      for (const b of game.blocks) {
+        if (b.kind === "brick" && b.breakable && !b.broken) {
+          const bc = center(b);
+          if (Math.hypot(bc.x - this.x, bc.y - this.y) <= radius) {
+            game.shatterBrick(b);
+          }
+        }
+      }
+    }
+
+    for (const monster of game.monsters) {
+      if (monster.dead || this.hitTargets.has(monster)) continue;
+      const mc = center(monster);
+      if (Math.hypot(mc.x - this.x, mc.y - this.y) <= radius + monster.w * 0.45) {
+        if (!monster.canBeHit(this.element, this.ace)) continue;
+        this.hitTargets.add(monster);
+        monster.takeDamage(this.damage, this.element, this.ace);
+      }
+    }
+
+    if (this.age >= this.life) this.dead = true;
+  }
+
+  draw() {
+    const progress = clamp(this.age / this.life, 0, 1);
+    const radius = Math.max(8, this.maxRadius * progress);
+    const col = this.ace ? "#ffe066" : (ELEMENT_COLORS[this.element] || "#ffffff");
+    const sprite = CHARGED_SPRITES[this.element];
+
+    ctx.save();
+    if (sprite && sprite.complete && sprite.naturalWidth) {
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.age * (this.element === "grass" ? -0.45 : 0.7));
+      ctx.globalAlpha = 0.94 - progress * 0.25;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(sprite, -radius, -radius, radius * 2, radius * 2);
+      ctx.restore();
+      return;
+    }
+
+    ctx.globalAlpha = 0.85 * (1 - progress * 0.65);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = this.charged ? 8 : 5;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.globalAlpha = 0.16 * (1 - progress);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+class Player {
+  constructor(x, y) {
+    this.x = x;
+    this.y = y;
+    this.w = 24;
+    this.h = 44;
+    this.vx = 0;
+    this.vy = 0;
+    this.facingDir = 1; // 1 = right, -1 = left
+    this.facing = { x: 1, y: 0 };
+    this.onGround = false;
+    this.coyoteTimer = 0;
+    this.jumpBuffer = 0;
+    this.jumpHeld = false;
+    this.maxHealth = 120;
+    this.health = this.maxHealth;
+    this.coins = 0;
+    this.selectedSkill = 0;
+    this.cooldown = 0;
+    this.invulnerable = 0;
+    this.castAnimTimer = 0;
+    this.hurtAnimTimer = 0;
+    this.walkTime = 0;
+    this.lastSafePos = { x, y };
+  }
+
+  requestJump() {
+    this.jumpBuffer = JUMP_BUFFER_TIME;
+    this.jumpHeld = true;
+  }
+
+  releaseJump() {
+    this.jumpHeld = false;
+    if (this.vy < -170) {
+      this.vy *= 0.52;
+    }
+  }
+
+  update(dt) {
+    // Horizontal movement (Mario-style acceleration & friction)
+    const left = keys.has("arrowleft");
+    const right = keys.has("arrowright");
+    const accel = this.onGround ? PLAYER_ACCEL : PLAYER_AIR_ACCEL;
+
+    if (left && !right) {
+      this.vx = Math.max(-PLAYER_MAX_SPEED, this.vx - accel * dt);
+      this.facingDir = -1;
+    } else if (right && !left) {
+      this.vx = Math.min(PLAYER_MAX_SPEED, this.vx + accel * dt);
+      this.facingDir = 1;
+    } else {
+      const decel = (this.onGround ? PLAYER_FRICTION : PLAYER_AIR_ACCEL * 0.45) * dt;
+      if (Math.abs(this.vx) <= decel) this.vx = 0;
+      else this.vx -= Math.sign(this.vx) * decel;
+    }
+    this.facing = { x: this.facingDir, y: 0 };
+
+    // Coyote time & jump buffer
+    if (this.onGround) this.coyoteTimer = COYOTE_TIME;
+    else this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+
+    if (this.jumpBuffer > 0) this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
+
+    if (this.jumpBuffer > 0 && this.coyoteTimer > 0) {
+      this.vy = JUMP_VELOCITY;
+      this.onGround = false;
+      this.coyoteTimer = 0;
+      this.jumpBuffer = 0;
+      game.particles.burst({ x: this.x + this.w / 2, y: this.y + this.h }, "#e8f5c8", 5, 75);
+      game.audio.jump();
+    }
+
+    // Gravity
+    this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
+
+    // Move horizontally & resolve solid blocks
+    this.x += this.vx * dt;
+    this.x = clamp(this.x, 0, game.levelWidth - this.w);
+    for (const b of game.solidBlocks()) {
+      if (b.oneWay) continue;
+      if (rectsOverlap(this, b)) {
+        if (this.vx > 0) this.x = b.x - this.w;
+        else if (this.vx < 0) this.x = b.x + b.w;
+        this.vx = 0;
+      }
+    }
+
+    // Move vertically & resolve platforms / head-bumps
+    const prevBottom = this.y + this.h;
+    this.y += this.vy * dt;
+    this.onGround = false;
+
+    for (const b of game.solidBlocks()) {
+      if (!rectsOverlap(this, b)) continue;
+      if (b.oneWay) {
+        if (this.vy >= 0 && prevBottom <= b.y + 10) {
+          this.y = b.y - this.h;
+          this.vy = 0;
+          this.onGround = true;
+        }
+      } else if (this.vy >= 0) {
+        this.y = b.y - this.h;
+        this.vy = 0;
+        this.onGround = true;
+        if (b.kind === "ground" || b.kind === "stone" || b.kind === "pipe") {
+          this.lastSafePos = { x: clamp(this.x, b.x + 4, b.x + b.w - this.w - 4), y: b.y - this.h };
+        }
+      } else if (this.vy < 0) {
+        this.y = b.y + b.h;
+        this.vy = 45;
+        game.bumpBlock(b);
+      }
+    }
+
+    // Pit fall recovery
+    if (this.y > HEIGHT + 44) {
+      this.takeDamage(25, "pit", true);
+      if (game.state === "playing") {
+        this.x = this.lastSafePos.x;
+        this.y = this.lastSafePos.y - 6;
+        this.vx = 0;
+        this.vy = 0;
+        this.invulnerable = Math.max(this.invulnerable, 1.2);
+        game.floaters.push(new Floater(this.x - 10, this.y - 12, "Saved from pit!", "#ffe08a"));
+      }
+    }
+
+    // Timers & walk cycle
+    if (this.onGround && Math.abs(this.vx) > 18) {
+      this.walkTime += dt * (Math.abs(this.vx) / 28);
+    } else if (!this.onGround) {
+      this.walkTime += dt * 4;
+    } else {
+      this.walkTime += dt * 2.2;
+    }
+    this.cooldown = Math.max(0, this.cooldown - dt);
+    this.invulnerable = Math.max(0, this.invulnerable - dt);
+    this.castAnimTimer = Math.max(0, this.castAnimTimer - dt);
+    this.hurtAnimTimer = Math.max(0, this.hurtAnimTimer - dt);
+  }
+
+  getAnimationState() {
+    if (this.hurtAnimTimer > 0) return { anim: "hurt", frame: 0 };
+    if (this.castAnimTimer > 0) return { anim: "cast", frame: this.castAnimTimer > 0.1 ? 0 : 1 };
+    if (!this.onGround) return { anim: this.vy < 0 ? "jump" : "fall", frame: 0 };
+    if (Math.abs(this.vx) > 18) return { anim: "run", frame: Math.floor(this.walkTime) % 4 };
+    return { anim: "idle", frame: Math.floor(this.walkTime) % 2 };
+  }
+
+  takeDamage(amount, element, ignoreBuffs = false) {
+    if (!ignoreBuffs && (game.buffs.ace > 0 || game.buffs[element] > 0)) return;
+    if (this.invulnerable > 0 || game.state !== "playing") return;
+    this.health = Math.max(0, this.health - amount);
+    this.invulnerable = 0.85;
+    this.hurtAnimTimer = 0.28;
+    this.vy = -240;
+    this.vx = -this.facingDir * 140;
+    game.floaters.push(new Floater(this.x, this.y - 10, `-${amount}`, "#ff7373"));
+    game.particles.burst(center(this), "#ff7373", 10, 140);
+    game.audio.play(110, 0.14, "sawtooth", 70);
+    if (this.health <= 0) game.end();
+  }
+
+  draw() {
+    const blinking = this.invulnerable > 0 && Math.floor(game.simTime * 16) % 2 === 0;
+    ctx.save();
+    if (blinking) ctx.globalAlpha = 0.42;
+
+    const c = center(this);
+    const activeElement = SKILLS[this.selectedSkill]?.element || "fire";
+
+    // Ace golden star aura
+    if (game.buffs.ace > 0) {
+      const pulse = 1 + Math.sin(game.simTime * 10) * 0.1;
+      ctx.save();
+      ctx.fillStyle = "rgba(255, 224, 102, 0.25)";
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 32 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#ffe066";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Element shield bubble
+    for (const el of ELEMENTS) {
+      if (game.buffs[el] > 0) {
+        ctx.save();
+        ctx.strokeStyle = ELEMENT_COLORS[el];
+        ctx.lineWidth = 3;
+        ctx.globalAlpha = 0.8;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 28, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = ELEMENT_COLORS[el];
+        ctx.globalAlpha = 0.14;
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Subtle ground contact shadow
+    if (this.onGround) {
+      ctx.fillStyle = "rgba(10, 22, 16, 0.35)";
+      ctx.beginPath();
+      ctx.ellipse(c.x, this.y + this.h, 14, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Animated Pixel-Art Wizard Sprite!
+    const { anim, frame } = this.getAnimationState();
+    const scale = 2;
+    const drawW = (window.PixelWizard?.GRID_W || 24) * scale; // 48
+    const drawH = (window.PixelWizard?.GRID_H || 32) * scale; // 64
+    const drawX = Math.round(this.x + this.w / 2 - drawW / 2);
+    const drawY = Math.round(this.y + this.h - drawH);
+
+    if (window.PixelWizard) {
+      window.PixelWizard.drawPixelWizard(ctx, window.MageAvatar?.appearance, {
+        x: drawX,
+        y: drawY,
+        scale,
+        facing: this.facingDir,
+        anim,
+        frame,
+        element: activeElement,
+      });
+    } else {
+      ctx.fillStyle = "#8a5cf6";
+      ctx.fillRect(Math.round(this.x), Math.round(this.y), this.w, this.h);
+    }
+    ctx.restore();
+  }
+}
+
+class Monster {
+  constructor(x, y, type, opts = {}) {
+    this.type = type;
+    this.boss = opts.boss === true;
+    this.name = opts.name || `${type} foe`;
+    this.w = this.boss ? 56 : 28;
+    this.h = this.boss ? 54 : 28;
+    this.x = x;
+    this.y = y - (this.boss ? 26 : 0);
+    this.vx = this.boss ? -68 : (type === "fire" ? -62 : -52);
+    this.vy = 0;
+    this.facingDir = -1;
+    this.onGround = false;
+    this.homeY = this.y;
+
+    this.maxHealth = this.boss ? 340 : 75;
+    this.health = this.maxHealth;
+    this.damage = this.boss ? 22 : (type === "fire" ? 15 : 10);
+    this.dead = false;
+    this.animTime = rand(0, 6);
+    this.hurtFlash = 0;
+    this.stompCooldown = 0;
+
+    // Grass burrow state
+    this.burrowState = "surface";
+    this.burrowTimer = rand(3.5, 5.5);
+
+    // Fire dash state
+    this.dashState = "ready";
+    this.dashTimer = rand(2.4, 4.2);
+    this.dashDir = { x: -1, y: 0 };
+
+    // Water slime hop & rain state
+    this.hopTimer = rand(0.9, 1.8);
+    this.rainState = "ready";
+    this.rainTimer = rand(4.5, 7.0);
+    this.rainTarget = null;
+  }
+
+  get underground() {
+    return this.burrowState === "underground" || this.burrowState === "warning";
+  }
+
+  canBeHit(element, ace = false) {
+    if (ace) return true;
+    if (this.rainState === "vanished" || this.rainState === "falling") return false;
+    if (this.underground) return element === "grass";
+    if (this.dashState === "dashing") return element === "water";
+    return true;
+  }
+
+  canBeStomped(ace = false) {
+    if (this.dead) return false;
+    if (this.underground) return false;
+    if (this.rainState === "vanished" || this.rainState === "falling") return false;
+    if (this.dashState === "dashing" && !ace && game.buffs.fire <= 0) return false;
+    return true;
+  }
+
+  takeDamage(amount, element, ace = false) {
+    if (this.dead) return;
+    let finalDmg = amount;
+    let bonus = false;
+    if (strongAgainst(element, this.type)) {
+      finalDmg = Math.round(finalDmg * 1.6);
+      bonus = true;
+    }
+    if (ace) finalDmg = Math.round(finalDmg * 1.25);
+
+    this.health -= finalDmg;
+    this.hurtFlash = 0.16;
+
+    // Quench dashing fire bird when hit by water
+    if (this.type === "fire" && this.dashState === "dashing" && (element === "water" || ace)) {
+      this.dashState = "recovery";
+      this.dashTimer = 1.4;
+      this.vx = 0;
+      game.floaters.push(new Floater(this.x - 10, this.y - 18, "Quenched!", "#a5f3fc"));
+    }
+
+    game.floaters.push(new Floater(this.x + 2, this.y - 8, `-${finalDmg}${bonus ? "!" : ""}`, bonus ? "#ffe066" : "#ffffff"));
+    game.particles.burst(center(this), ELEMENT_COLORS[element] || "#ffffff", 8, 120);
+    game.audio.play(bonus ? 420 : 280, 0.07, "square");
+
+    if (this.health <= 0) this.defeat();
+  }
+
+  defeat() {
+    if (this.dead) return;
+    this.dead = true;
+    const pos = center(this);
+    game.particles.burst(pos, ELEMENT_COLORS[this.type], this.boss ? 34 : 16, this.boss ? 240 : 150);
+
+    // Coin drops
+    const coinCount = this.boss ? 14 : Math.floor(rand(2, 5));
+    for (let i = 0; i < coinCount; i++) {
+      game.coins.push(new Coin(pos.x - 8, pos.y - 8, 1, true));
+    }
+
+    // Boss drops guaranteed energy orb + Ace or celebration
+    if (this.boss) {
+      game.energyDrops.push(new EnergyOrb(pos.x, pos.y - 10, false));
+      game.floaters.push(new Floater(pos.x - 50, pos.y - 26, "GUARDIAN DEFEATED!", "#ffe066"));
+      game.audio.fanfare();
+      return;
+    }
+
+    // Bonus item drop roll
+    if (Math.random() < ITEM_DROP_CHANCE) {
+      const roll = Math.random();
+      if (roll < 0.42) {
+        game.energyDrops.push(new EnergyOrb(pos.x - 9, pos.y - 9, true));
+      } else if (roll < 0.6) {
+        game.pickups.push(new Pickup(pos.x - 10, pos.y - 10, "shield", this.type, true));
+      } else if (roll < 0.76) {
+        game.pickups.push(new Pickup(pos.x - 10, pos.y - 10, "upgrade", this.type, true));
+      } else if (roll < 0.88) {
+        game.pickups.push(new Pickup(pos.x - 10, pos.y - 10, "union", this.type, true));
+      } else {
+        game.pickups.push(new Pickup(pos.x - 10, pos.y - 10, "ace", this.type, true));
+      }
+    }
+  }
+
+  hasGroundAhead(dir) {
+    const probeX = dir > 0 ? this.x + this.w + 4 : this.x - 4;
+    const probeY = this.y + this.h + 4;
+    for (const b of game.solidBlocks()) {
+      if (probeX >= b.x && probeX <= b.x + b.w && probeY >= b.y && probeY <= b.y + b.h + 8) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  update(dt) {
+    if (this.dead) return;
+    this.animTime += dt;
+    this.hurtFlash = Math.max(0, this.hurtFlash - dt);
+    this.stompCooldown = Math.max(0, this.stompCooldown - dt);
+
+    // Only activate monsters within ~1.4 screens of the camera (classic Mario activation!)
+    if (Math.abs(this.x - game.player.x) > WIDTH * 1.15 && !this.boss) return;
+
+    const pCenter = center(game.player);
+    const mCenter = center(this);
+    const dxToPlayer = pCenter.x - mCenter.x;
+    const distToPlayer = Math.hypot(dxToPlayer, pCenter.y - mCenter.y);
+
+    if (this.boss) {
+      this.updateBoss(dt, dxToPlayer, distToPlayer);
+    } else if (this.type === "fire") {
+      this.updateFireBird(dt, dxToPlayer, pCenter, mCenter, distToPlayer);
+    } else if (this.type === "grass") {
+      this.updateGrassBush(dt, dxToPlayer, distToPlayer);
+    } else {
+      this.updateWaterSlime(dt, dxToPlayer, pCenter, distToPlayer);
+    }
+
+    // Player contact & Mario Stomp check!
+    if (!this.dead && this.rainState !== "vanished" && this.rainState !== "falling" && rectsOverlap(this, game.player)) {
+      const playerBottomPrev = game.player.y + game.player.h - game.player.vy * dt;
+      const isStomping =
+        game.player.vy > 30 &&
+        playerBottomPrev <= this.y + this.h * 0.55 &&
+        this.canBeStomped(game.buffs.ace > 0);
+
+      if (isStomping) {
+        if (this.stompCooldown <= 0) {
+          this.stompCooldown = 0.2;
+          game.player.y = this.y - game.player.h;
+          game.player.vy = game.player.jumpHeld ? STOMP_BOUNCE_HIGH : STOMP_BOUNCE_LOW;
+          game.audio.stomp();
+          game.particles.burst({ x: mCenter.x, y: this.y }, "#fff3bf", 10, 140);
+          this.takeDamage(this.boss ? 42 : 45, "stomp", game.buffs.ace > 0);
+        }
+      } else if (!this.underground) {
+        game.player.takeDamage(this.damage, this.type);
+      }
+    }
+  }
+
+  updateBoss(dt, dxToPlayer, distToPlayer) {
+    // Elemental Guardian cycles elements periodically & hops/charges!
+    const cycle = Math.floor(this.animTime / 7) % 3;
+    this.type = ELEMENTS[cycle];
+    this.facingDir = dxToPlayer >= 0 ? 1 : -1;
+
+    if (distToPlayer < 460) {
+      this.vx = this.facingDir * 82;
+      this.hopTimer -= dt;
+      if (this.hopTimer <= 0 && this.onGround) {
+        this.vy = -440;
+        this.hopTimer = rand(1.8, 3.0);
+        game.audio.bump();
+      }
+    } else {
+      this.vx = 0;
+    }
+
+    this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
+    this.movePlatformBody(dt, false);
+  }
+
+  updateFireBird(dt, dxToPlayer, pCenter, mCenter, distToPlayer) {
+    if (this.dashState === "ready") {
+      // Hover & patrol horizontally
+      this.x += this.vx * dt;
+      this.y = this.homeY + Math.sin(this.animTime * 3.8) * 18;
+      this.facingDir = this.vx >= 0 ? 1 : -1;
+      for (const b of game.solidBlocks()) {
+        if (!b.oneWay && rectsOverlap(this, b)) {
+          this.vx = -this.vx;
+          this.x += this.vx * dt * 2;
+        }
+      }
+      if (distToPlayer < 330) {
+        this.dashTimer -= dt;
+        if (this.dashTimer <= 0) {
+          const len = Math.max(1, Math.hypot(pCenter.x - mCenter.x, pCenter.y - mCenter.y));
+          this.dashDir = { x: (pCenter.x - mCenter.x) / len, y: (pCenter.y - mCenter.y) / len };
+          this.facingDir = this.dashDir.x >= 0 ? 1 : -1;
+          this.dashState = "windup";
+          this.dashTimer = 0.65;
+        }
+      }
+    } else if (this.dashState === "windup") {
+      this.dashTimer -= dt;
+      if (this.dashTimer <= 0) {
+        this.dashState = "dashing";
+        this.dashTimer = 0.6;
+        game.particles.burst(center(this), "#ffd43b", 12, 130);
+      }
+    } else if (this.dashState === "dashing") {
+      this.x += this.dashDir.x * 360 * dt;
+      this.y += this.dashDir.y * 360 * dt;
+      this.dashTimer -= dt;
+      let hitSolid = this.x < 0 || this.x > game.levelWidth - this.w || this.y < 0 || this.y > HEIGHT - this.h;
+      for (const b of game.solidBlocks()) {
+        if (!b.oneWay && rectsOverlap(this, b)) { hitSolid = true; break; }
+      }
+      if (hitSolid || this.dashTimer <= 0) {
+        this.dashState = "recovery";
+        this.dashTimer = 0.9;
+        this.homeY = clamp(this.y, 120, 420);
+      }
+    } else {
+      this.dashTimer -= dt;
+      if (this.dashTimer <= 0) {
+        this.dashState = "ready";
+        this.dashTimer = rand(2.6, 4.2);
+      }
+    }
+  }
+
+  updateGrassBush(dt, dxToPlayer, distToPlayer) {
+    if (this.burrowState === "surface") {
+      this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
+      const turned = this.movePlatformBody(dt, true);
+      if (turned) this.vx = -this.vx;
+      this.facingDir = this.vx >= 0 ? 1 : -1;
+
+      if (this.onGround && distToPlayer < 260) {
+        this.burrowTimer -= dt;
+        if (this.burrowTimer <= 0) {
+          this.burrowState = "underground";
+          this.burrowTimer = 1.6;
+          game.particles.burst({ x: this.x + this.w / 2, y: this.y + this.h }, "#8c6239", 10, 100);
+        }
+      }
+    } else if (this.burrowState === "underground") {
+      // Crawl underground along the platform toward the player
+      const step = Math.sign(dxToPlayer || 1) * 76;
+      if (this.hasGroundAhead(Math.sign(step))) {
+        this.x += step * dt;
+      }
+      this.burrowTimer -= dt;
+      if (this.burrowTimer <= 0 || Math.abs(dxToPlayer) < 26) {
+        this.burrowState = "warning";
+        this.burrowTimer = 0.7;
+      }
+    } else if (this.burrowState === "warning") {
+      this.burrowTimer -= dt;
+      if (this.burrowTimer <= 0) {
+        this.burrowState = "surface";
+        this.burrowTimer = rand(4.0, 6.0);
+        this.vy = -260;
+        game.particles.burst(center(this), "#77d353", 14, 150);
+        if (Math.hypot(center(this).x - center(game.player).x, center(this).y - center(game.player).y) < 52) {
+          game.player.takeDamage(14, "grass");
+        }
+      }
+    }
+  }
+
+  updateWaterSlime(dt, dxToPlayer, pCenter, distToPlayer) {
+    if (this.rainState === "ready") {
+      this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
+      this.hopTimer -= dt;
+      if (this.onGround && this.hopTimer <= 0) {
+        this.vy = -340;
+        this.vx = (Math.abs(dxToPlayer) < 300 ? Math.sign(dxToPlayer || 1) : (this.vx >= 0 ? 1 : -1)) * 78;
+        this.hopTimer = rand(1.0, 1.8);
+      }
+      const turned = this.movePlatformBody(dt, true);
+      if (turned) this.vx = -this.vx;
+      this.facingDir = this.vx >= 0 ? 1 : -1;
+
+      if (this.onGround && distToPlayer < 290) {
+        this.rainTimer -= dt;
+        if (this.rainTimer <= 0) {
+          this.rainState = "vanished";
+          this.rainTimer = 0.75;
+          this.rainTarget = { x: pCenter.x, y: pCenter.y };
+          game.particles.burst(center(this), "#74c0fc", 10, 110);
+        }
+      }
+    } else if (this.rainState === "vanished") {
+      this.rainTimer -= dt;
+      if (this.rainTimer <= 0) {
+        this.rainState = "falling";
+        this.rainTimer = 0.45;
+      }
+    } else if (this.rainState === "falling") {
+      this.rainTimer -= dt;
+      if (this.rainTimer <= 0) {
+        // Splash impact!
+        if (this.rainTarget) {
+          const d = Math.hypot(center(game.player).x - this.rainTarget.x, center(game.player).y - this.rainTarget.y);
+          if (d < 54) game.player.takeDamage(16, "water");
+          game.particles.burst(this.rainTarget, "#42c9ff", 16, 150);
+          // Reform near landing spot if solid ground exists
+          this.x = clamp(this.rainTarget.x - this.w / 2, 16, game.levelWidth - this.w - 16);
+          this.y = Math.max(40, this.rainTarget.y - 24);
+          this.vy = 0;
+        }
+        this.rainState = "ready";
+        this.rainTimer = rand(5.0, 7.5);
+      }
+    }
+  }
+
+  movePlatformBody(dt, turnAtEdges = true) {
+    let turned = false;
+    if (turnAtEdges && this.onGround && !this.hasGroundAhead(Math.sign(this.vx || 1))) {
+      turned = true;
+    }
+
+    this.x += this.vx * dt;
+    this.x = clamp(this.x, 0, game.levelWidth - this.w);
+    for (const b of game.solidBlocks()) {
+      if (b.oneWay) continue;
+      if (rectsOverlap(this, b)) {
+        if (this.vx > 0) this.x = b.x - this.w;
+        else if (this.vx < 0) this.x = b.x + b.w;
+        turned = true;
+      }
+    }
+
+    const prevBottom = this.y + this.h;
+    this.y += this.vy * dt;
+    this.onGround = false;
+    for (const b of game.solidBlocks()) {
+      if (!rectsOverlap(this, b)) continue;
+      if (b.oneWay) {
+        if (this.vy >= 0 && prevBottom <= b.y + 10) {
+          this.y = b.y - this.h;
+          this.vy = 0;
+          this.onGround = true;
+        }
+      } else if (this.vy >= 0) {
+        this.y = b.y - this.h;
+        this.vy = 0;
+        this.onGround = true;
+      } else {
+        this.y = b.y + b.h;
+        this.vy = 0;
+      }
+    }
+    if (this.y > HEIGHT + 60) this.dead = true;
+    return turned;
+  }
+
+  draw() {
+    if (this.dead) return;
+    const x = Math.round(this.x);
+    const y = Math.round(this.y);
+    const c = center(this);
+
+    // Water slime vanished / falling rain ripples
+    if (this.rainState === "vanished" || this.rainState === "falling") {
+      if (this.rainTarget) {
+        ctx.save();
+        ctx.strokeStyle = "#74d8ff";
+        ctx.lineWidth = 2;
+        const r = 18 + Math.sin(game.simTime * 14) * 6;
+        ctx.beginPath();
+        ctx.ellipse(this.rainTarget.x, this.rainTarget.y + 16, r, 7, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        if (this.rainState === "falling") {
+          ctx.fillStyle = "#42c9ff";
+          for (let i = -2; i <= 2; i++) {
+            ctx.fillRect(Math.round(this.rainTarget.x + i * 10), Math.round(this.rainTarget.y - 60 + ((game.simTime * 280 + i * 17) % 72)), 3, 12);
+          }
+        }
+        ctx.restore();
+      }
+      return;
+    }
+
+    // Burrowed grass bush dirt mound & gold eruption warning
+    if (this.underground) {
+      ctx.save();
+      ctx.fillStyle = "#5c3d24";
+      ctx.fillRect(x + 2, y + this.h - 8, this.w - 4, 8);
+      ctx.fillStyle = "#8a5f3b";
+      ctx.fillRect(x + 6, y + this.h - 11, this.w - 12, 4);
+      if (this.burrowState === "warning") {
+        ctx.strokeStyle = "#ffd43b";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(c.x, y + this.h - 2, 26, 9, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    drawCreatureSprite(this.type, x, y, this.w, this.h, this.facingDir, this.animTime, {
+      hurt: this.hurtFlash > 0,
+      dashing: this.dashState === "dashing",
+      windup: this.dashState === "windup",
+      boss: this.boss,
+      ally: false,
+    });
+
+    // Mini health bar above damaged enemies (non-boss; boss has top HUD bar)
+    if (!this.boss && this.health < this.maxHealth) {
+      const bw = 28;
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x, y - 8, bw, 5);
+      ctx.fillStyle = ELEMENT_COLORS[this.type];
+      ctx.fillRect(x + 1, y - 7, Math.round((bw - 2) * clamp(this.health / this.maxHealth, 0, 1)), 3);
+    }
+  }
+}
+
+class Ally {
+  constructor(sourceMonster, summonLife = undefined) {
+    this.type = sourceMonster.type;
+    this.w = 24;
+    this.h = 24;
+    this.x = sourceMonster.x;
+    this.y = sourceMonster.y;
+    this.vx = 0;
+    this.vy = 0;
+    this.facingDir = 1;
+    this.onGround = false;
+    this.maxHealth = 95;
+    this.health = this.maxHealth;
+    this.dead = false;
+    this.animTime = rand(0, 6);
+    this.attackCooldown = 0.2;
+    this.summonLife = summonLife;
+  }
+
+  takeDamage(amount, element) {
+    if (this.dead) return;
+    if (strongAgainst(this.type, element)) return; // Immune to weaker element!
+    this.health -= amount;
+    game.particles.burst(center(this), "#ff9e9e", 6, 90);
+    if (this.health <= 0) this.dead = true;
+  }
+
+  update(dt) {
+    if (this.dead) return;
+    this.animTime += dt;
+    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+
+    if (this.summonLife !== undefined) {
+      this.summonLife -= dt;
+      if (this.summonLife <= 0) { this.dead = true; return; }
+    }
+
+    // Warp gently to mage if left far behind
+    const pCenter = center(game.player);
+    const aCenter = center(this);
+    if (Math.hypot(pCenter.x - aCenter.x, pCenter.y - aCenter.y) > 520) {
+      this.x = game.player.x - game.player.facingDir * 34;
+      this.y = game.player.y;
+      this.vx = 0;
+      this.vy = 0;
+      game.particles.burst(center(this), ELEMENT_COLORS[this.type], 8, 90);
+    }
+
+    // Find nearest targetable monster within 320px
+    let target = null;
+    let bestDist = 320;
+    for (const m of game.monsters) {
+      if (m.dead || !m.canBeHit(this.type, false)) continue;
+      const d = Math.hypot(center(m).x - aCenter.x, center(m).y - aCenter.y);
+      if (d < bestDist) { bestDist = d; target = m; }
+    }
+
+    const goal = target
+      ? center(target)
+      : { x: pCenter.x - game.player.facingDir * 44, y: pCenter.y - (this.type === "fire" ? 24 : 0) };
+
+    const dx = goal.x - aCenter.x;
+    const dy = goal.y - aCenter.y;
+    this.facingDir = dx >= 0 ? 1 : -1;
+
+    if (this.type === "fire") {
+      // Flying firebird ally smoothly swoops alongside the mage
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const speed = target ? 195 : 175;
+      if (len > (target ? 16 : 24)) {
+        this.x += (dx / len) * speed * dt;
+        this.y += (dy / len) * speed * dt;
+      } else {
+        this.y += Math.sin(this.animTime * 5) * 14 * dt;
+      }
+    } else {
+      // Ground platformer ally hops & follows!
+      if (Math.abs(dx) > (target ? 14 : 26)) {
+        this.vx = Math.sign(dx) * (target ? 170 : 190);
+      } else {
+        this.vx *= 0.7;
+      }
+      if (this.onGround && (dy < -36 || (!this.hasGroundAhead(Math.sign(this.vx || 1)) && Math.abs(this.vx) > 20))) {
+        this.vy = -490;
+      }
+      this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
+      this.moveBody(dt);
+    }
+
+    // Attack nearby hostile monster
+    if (target && this.attackCooldown <= 0) {
+      if (rectsOverlap(this, target) || bestDist < 36) {
+        target.takeDamage(20, this.type, false);
+        this.attackCooldown = 0.72;
+      } else if (bestDist < 190) {
+        const len = Math.max(1, Math.hypot(dx, dy));
+        game.spells.push(new Spell(aCenter.x - 7, aCenter.y - 7, (dx / len) * 340, (dy / len) * 340, this.type, 16, 210, "ally", false, false));
+        this.attackCooldown = 1.05;
+      }
+    }
+  }
+
+  hasGroundAhead(dir) {
+    const probeX = dir > 0 ? this.x + this.w + 8 : this.x - 8;
+    const probeY = this.y + this.h + 6;
+    for (const b of game.solidBlocks()) {
+      if (probeX >= b.x && probeX <= b.x + b.w && probeY >= b.y && probeY <= b.y + b.h + 8) return true;
+    }
+    return false;
+  }
+
+  moveBody(dt) {
+    this.x = clamp(this.x + this.vx * dt, 0, game.levelWidth - this.w);
+    for (const b of game.solidBlocks()) {
+      if (b.oneWay) continue;
+      if (rectsOverlap(this, b)) {
+        if (this.vx > 0) this.x = b.x - this.w;
+        else if (this.vx < 0) this.x = b.x + b.w;
+        if (this.onGround) this.vy = -460; // hop over obstacle!
+      }
+    }
+    const prevBottom = this.y + this.h;
+    this.y += this.vy * dt;
+    this.onGround = false;
+    for (const b of game.solidBlocks()) {
+      if (!rectsOverlap(this, b)) continue;
+      if (b.oneWay) {
+        if (this.vy >= 0 && prevBottom <= b.y + 10) {
+          this.y = b.y - this.h;
+          this.vy = 0;
+          this.onGround = true;
+        }
+      } else if (this.vy >= 0) {
+        this.y = b.y - this.h;
+        this.vy = 0;
+        this.onGround = true;
+      } else {
+        this.y = b.y + b.h;
+        this.vy = 0;
+      }
+    }
+    if (this.y > HEIGHT + 40) {
+      this.x = game.player.x;
+      this.y = game.player.y - 10;
+      this.vy = 0;
+    }
+  }
+
+  draw() {
+    if (this.dead) return;
+    drawCreatureSprite(this.type, Math.round(this.x), Math.round(this.y), this.w, this.h, this.facingDir, this.animTime, {
+      ally: true,
+    });
+  }
+}
+
+function drawCreatureSprite(type, x, y, w, h, facing, t, flags = {}) {
+  ctx.save();
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  if (flags.ally) {
+    ctx.strokeStyle = "#ffe066";
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.7;
+    ctx.beginPath();
+    ctx.ellipse(cx, y + h, w * 0.45, 4, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  if (flags.hurt) ctx.filter = "brightness(2)";
+
+  if (type === "fire") {
+    // Pixel-art Flame Bird (or fiery Guardian boss)
+    const wing = Math.sin(t * 14) * (flags.boss ? 8 : 5);
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+    ctx.fillStyle = flags.dashing ? "#fff3bf" : "#e8590c";
+    ctx.fillRect(x + 2, y + 4, w - 4, h - 6);
+    ctx.fillStyle = "#ff922b";
+    ctx.fillRect(x + 4, y + 6, w - 8, h - 10);
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(x + Math.round(w * 0.25), y + 1, Math.round(w * 0.5), 6); // flame crest
+    // Flapping wings
+    ctx.fillStyle = "#ff6b35";
+    ctx.fillRect(x - 4, Math.round(cy - 4 + wing), 6, 8);
+    ctx.fillRect(x + w - 2, Math.round(cy - 4 - wing), 6, 8);
+    // Beak & eyes
+    const eyeX = facing > 0 ? x + w - 10 : x + 4;
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(eyeX, y + Math.round(h * 0.36), 4, 4);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(eyeX + 1, y + Math.round(h * 0.36), 2, 2);
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(facing > 0 ? x + w - 3 : x - 3, y + Math.round(h * 0.46), 6, 4);
+
+    if (flags.windup) {
+      ctx.fillStyle = "#ffe066";
+      ctx.font = "bold 18px monospace";
+      ctx.fillText("!", cx - 4, y - 8);
+    }
+  } else if (type === "water") {
+    // Bouncy pixel Water Slime
+    const squish = Math.sin(t * 7) * 2;
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(x + 1, y + 3 + squish, w - 2, h - 3 - squish);
+    ctx.fillStyle = "#1c7ed6";
+    ctx.fillRect(x + 2, y + 4 + squish, w - 4, h - 5 - squish);
+    ctx.fillStyle = "#4dabf7";
+    ctx.fillRect(x + 4, y + 5 + squish, w - 8, Math.round((h - 8) * 0.65));
+    ctx.fillStyle = "#d0ebff";
+    ctx.fillRect(x + 6, y + 7 + squish, 5, 4);
+    // Eyes
+    const ex = facing > 0 ? x + Math.round(w * 0.45) : x + 5;
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(ex, y + Math.round(h * 0.48), 4, 5);
+    ctx.fillRect(ex + 7, y + Math.round(h * 0.48), 4, 5);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(ex + 1, y + Math.round(h * 0.48) + 1, 2, 2);
+    ctx.fillRect(ex + 8, y + Math.round(h * 0.48) + 1, 2, 2);
+  } else {
+    // Walking Pixel Grass Bush
+    const step = Math.round(Math.sin(t * 10) * 2);
+    // Root feet
+    ctx.fillStyle = "#5c3d24";
+    ctx.fillRect(x + 5, y + h - 5 + step, 5, 5);
+    ctx.fillRect(x + w - 10, y + h - 5 - step, 5, 5);
+    // Leafy body
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(x + 1, y + 1, w - 2, h - 5);
+    ctx.fillStyle = "#2b8a3e";
+    ctx.fillRect(x + 2, y + 2, w - 4, h - 7);
+    ctx.fillStyle = "#51cf66";
+    ctx.fillRect(x + 4, y + 3, w - 8, Math.round((h - 10) * 0.6));
+    ctx.fillStyle = "#a9e34b";
+    ctx.fillRect(x + 6, y + 4, 6, 4);
+    // Eyes
+    const ex = facing > 0 ? x + Math.round(w * 0.45) : x + 5;
+    ctx.fillStyle = "#fff3bf";
+    ctx.fillRect(ex, y + Math.round(h * 0.42), 4, 4);
+    ctx.fillRect(ex + 7, y + Math.round(h * 0.42), 4, 4);
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(ex + 1, y + Math.round(h * 0.42) + 1, 2, 2);
+    ctx.fillRect(ex + 8, y + Math.round(h * 0.42) + 1, 2, 2);
+  }
+
+  if (flags.boss) {
+    // Crown on the Wildwood Guardian Boss!
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(cx - 12, y - 9, 24, 7);
+    ctx.fillRect(cx - 12, y - 13, 5, 5);
+    ctx.fillRect(cx - 2, y - 14, 5, 6);
+    ctx.fillRect(cx + 7, y - 13, 5, 5);
+  }
+
+  ctx.restore();
+}
+
 class Game {
   constructor() {
     this.audio = new AudioBlips();
+    this.state = "start";
+    this.level = 1;
+    this.simTime = 0;
     this.reset();
   }
 
   reset() {
-    this.state = "start";
-    this.level=1; this.elapsed=0; this.tamedElements=new Set(); this.spawnIndex=0;
-    this.buffs={fire:0,water:0,grass:0,ace:0,upgrade:0};this.upgradeMode="spread";
-    this.pickups=[];this.potionTimer=rand(10,16);
-    this.obstacles=[{x:275,y:165,w:105,h:45},{x:605,y:175,w:48,h:110},{x:290,y:410,w:48,h:105},{x:590,y:440,w:115,h:45}];
-    this.player = new Player(WIDTH / 2, HEIGHT / 2);
-    this.monsters = [];
+    this.level = 1;
+    this.simTime = 0;
+    this.energy = 1; // Start with 1 violet orb so players can test charged magic right away!
+    this.tameSlots = 3;
+    this.maxTameSlots = 5;
     this.allies = [];
+    this.buffs = { fire: 0, water: 0, grass: 0, ace: 0, upgrade: 0, upgradeMode: "spread" };
+    this.player = new Player(96, 460);
+    this.loadLevel(1, true);
+    this.state = "start";
+    this.updateGuideUI();
+  }
+
+  loadLevel(levelNumber, resetCoins = false) {
+    const prevCoins = resetCoins ? 0 : (this.player?.coins || 0);
+    const prevSkill = this.player?.selectedSkill || 0;
+    const data = window.WildLevels.getLevel(levelNumber);
+
+    this.level = levelNumber;
+    this.levelData = data;
+    this.levelWidth = data.width;
+    this.theme = data.theme;
+    this.blocks = data.blocks.map(b => ({ ...b }));
+    this.decor = data.decor.map(d => ({ ...d }));
+    this.coins = data.coins.map(c => new Coin(c.x, c.y, 1, false));
+    this.monsters = data.enemies.map(e => new Monster(e.x, e.y, e.type, e));
     this.spells = [];
-    this.coins = [];
-    this.energy = 0;
-    this.energyDrops = [];
     this.areaAttacks = [];
-    this.treasures = [];
+    this.pickups = [];
+    this.energyDrops = [];
     this.tameSlotItems = [];
     this.floaters = [];
     this.particles = new ParticleSystem();
-    this.spawnTimer = 0.9;
-    this.slotSpawnTimer = 8;
-    this.tameSlots = 3;
-    this.maxTameSlots = 5;
-    this.bushes = [
-      { x: 78, y: 92 }, { x: 440, y: 78 }, { x: 820, y: 112 },
-      { x: 92, y: 488 }, { x: 504, y: 540 }, { x: 835, y: 468 },
-      { x: 710, y: 282 }, { x: 220, y: 304 },
-    ];
-    this.decor = this.makeDecor();
-    this.treasures.push(new Treasure(735, 95), new Treasure(158, 532));
+    this.camX = 0;
+    this.shakeTimer = 0;
+    this.stageClearTimer = 0;
+    this.flagProgress = 0;
+
+    this.player = new Player(data.spawn.x, data.spawn.y);
+    this.player.coins = prevCoins;
+    this.player.selectedSkill = prevSkill;
+
+    // Bring surviving permanent allies along into the next stage!
+    this.allies = this.allies.filter(a => !a.dead && a.summonLife === undefined);
+    this.allies.forEach((ally, idx) => {
+      ally.health = ally.maxHealth;
+      ally.x = Math.max(16, data.spawn.x - 32 - idx * 24);
+      ally.y = data.spawn.y;
+      ally.vx = 0;
+      ally.vy = 0;
+    });
+
+    this.updateGuideUI();
+  }
+
+  solidBlocks() {
+    return this.blocks.filter(b => b.solid && !b.broken);
   }
 
   start() {
     this.reset();
     this.state = "playing";
-    clearInput();
-    selectSkill(0);
-    pauseScreen.classList.add("hidden");
-    pauseButton.disabled = false;
-    pauseButton.innerHTML = "Pause <kbd>Esc</kbd>";
-    startScreen.classList.add("hidden");
-    gameOverScreen.classList.add("hidden");
-    document.getElementById("levelCompleteScreen").classList.add("hidden");
-    for (let i = 0; i < 3; i++) this.spawnMonster();
-    this.spawnTimer=6; this.updateLesson();
-    canvas.focus({ preventScroll: true });
+    startScreen?.classList.add("hidden");
+    gameOverScreen?.classList.add("hidden");
+    pauseScreen?.classList.add("hidden");
+    levelCompleteScreen?.classList.add("hidden");
+    if (pauseButton) {
+      pauseButton.disabled = false;
+      pauseButton.innerHTML = "Pause <kbd>Esc</kbd>";
+    }
+    selectSkill(this.player.selectedSkill);
+    canvas?.focus({ preventScroll: true });
   }
 
   end() {
     this.state = "gameover";
-    this.buffs.upgrade=0;
-    this.updateLesson();
     clearInput();
-    pauseButton.disabled = true;
-    finalScore.textContent = `Final coins: ${this.player.coins}`;
-    gameOverScreen.classList.remove("hidden");
-    restartButton.focus({ preventScroll: true });
-  }
-
-  makeDecor() {
-    const rocks = Array.from({ length: 20 }, () => ({ x: rand(20, WIDTH - 30), y: rand(62, HEIGHT - 25), kind: "rock" }));
-    const flowers = Array.from({ length: 34 }, () => ({ x: rand(15, WIDTH - 15), y: rand(58, HEIGHT - 14), kind: "flower" }));
-    return [...rocks, ...flowers];
-  }
-
-  freeSpot(x=rand(40,WIDTH-60),y=rand(80,HEIGHT-90),w=25,h=28) {
-    const valid=p=>!this.obstacles.some(o=>rectsOverlap({...p,w,h},o));
-    const p={x:clamp(x,12,WIDTH-w-12),y:clamp(y,70,HEIGHT-h-55)};
-    if(valid(p))return p;
-    const edges=this.obstacles.flatMap(o=>[{x:o.x-w-2,y:p.y},{x:o.x+o.w+2,y:p.y},{x:p.x,y:o.y-h-2},{x:p.x,y:o.y+o.h+2}]).filter(q=>q.x>=12&&q.y>=70&&q.x<=WIDTH-w-12&&q.y<=HEIGHT-h-55&&valid(q)).sort((a,b)=>dist(a,p)-dist(b,p));
-    if(edges.length)return edges[0];
-    for(let yy=80;yy<HEIGHT-h-55;yy+=40)for(let xx=30;xx<WIDTH-w-12;xx+=40)if(valid({x:xx,y:yy}))return {x:xx,y:yy};
-    return {x:40,y:80};
-  }
-
-  spawnMonster() {
-    if(this.monsters.filter(m=>!m.dead).length >= (this.level===1?6:10))return;
-    const available=this.bushes.filter(b=>dist(b,this.player)>180);
-    const bush=available[Math.floor(Math.random()*available.length)] || this.bushes[0];
-    const needed=ELEMENTS.filter(t=>!this.tamedElements.has(t)&&!this.monsters.some(m=>!m.dead&&m.type===t));
-    const type=this.level===1 && needed.length?needed[0]:ELEMENTS[this.spawnIndex++%3];
-    const p=this.freeSpot(bush.x+rand(-8,24),bush.y+rand(-8,24));
-    const m=new Monster(p.x,p.y,type);
-    if(this.level===1){m.speed=20;m.dashTimer=6;m.burrowTimer=6;}
-    this.monsters.push(m);
-    this.particles.burst(center(m),"#77d353",14);
-  }
-
-  updateLesson() {
-    const marks=ELEMENTS.map(t=>(this.tamedElements.has(t)?"✓ ":"○ ")+t).join(" · ");
-    const lesson=this.level===1
-      ? "LEVEL 1 · Survive "+Math.min(60,Math.floor(this.elapsed))+" / 60s · Befriend "+marks
-      : "LEVEL 2 · The deeper wildwood · "+Math.floor(this.elapsed)+"s survived";
-    const progress=document.getElementById("lessonProgress");if(progress.textContent!==lesson)progress.textContent=lesson;
-    const active=Object.entries(this.buffs).filter(([,t])=>t>0).map(([k,t])=>k==="upgrade"?this.upgradeMode+" shots · until replaced or defeated":(k==="ace"?"Ace":k+" shield")+" "+Math.ceil(t)+"s");
-    const summons=this.allies.filter(a=>!a.dead&&a.summonLife!==undefined);
-    if(summons.length)active.push("Union: "+summons.length+" helpers · "+Math.ceil(Math.max(...summons.map(a=>a.summonLife)))+"s");
-    const buffText=active.join(" · ") || "Walk over drops to collect them. Red bottles restore 35 health.";
-    const status=document.getElementById("activeBuffs");if(status.textContent!==buffText)status.textContent=buffText;
+    if (pauseButton) pauseButton.disabled = true;
+    if (finalScore) finalScore.textContent = `World ${this.levelData.code} · Final coins: ${this.player.coins}`;
+    gameOverScreen?.classList.remove("hidden");
+    restartButton?.focus({ preventScroll: true });
   }
 
   nextLevel() {
-    if(this.state!=="levelcomplete")return;
-    this.level=2;this.elapsed=0;this.state="playing";this.monsters=[];this.spells=[];this.areaAttacks=[];
-    this.spawnTimer=4;this.player.health=this.player.maxHealth;clearInput();
-    document.getElementById("levelCompleteScreen").classList.add("hidden");pauseButton.disabled=false;
-    for(let i=0;i<4;i++)this.spawnMonster();this.updateLesson();canvas.focus({preventScroll:true});
+    if (this.state !== "levelcomplete") return;
+    this.loadLevel(this.level + 1, false);
+    this.state = "playing";
+    clearInput();
+    levelCompleteScreen?.classList.add("hidden");
+    if (pauseButton) {
+      pauseButton.disabled = false;
+      pauseButton.innerHTML = "Pause <kbd>Esc</kbd>";
+    }
+    canvas?.focus({ preventScroll: true });
   }
 
-  spawnTameSlotItem() {
-    if (this.tameSlots >= this.maxTameSlots || this.tameSlotItems.length > 0) return;
-    if(this.level===1)return;
-    const p=this.freeSpot();this.tameSlotItems.push(new TameSlotItem(p.x,p.y));
+  bumpBlock(b) {
+    if (b.kind !== "question" && b.kind !== "brick") return;
+
+    b.bumpVel = -165;
+    this.audio.bump();
+
+    // Mario classic: stun/damage any enemy standing directly on top of a bumped block!
+    const topZone = { x: b.x - 4, y: b.y - 16, w: b.w + 8, h: 16 };
+    for (const m of this.monsters) {
+      if (!m.dead && rectsOverlap(topZone, m)) {
+        m.vy = -320;
+        m.takeDamage(45, "fire", true);
+      }
+    }
+
+    if (b.kind === "brick" && b.breakable) {
+      if (this.buffs.upgrade > 0 || this.buffs.ace > 0) {
+        this.shatterBrick(b);
+      }
+      return;
+    }
+
+    if (b.kind === "question" && !b.used) {
+      b.used = true;
+      const sx = b.x + 5;
+      const sy = b.y - 24;
+      if (b.reward === "coin") {
+        this.player.coins += 3;
+        this.floaters.push(new Floater(b.x, b.y - 14, "+3 Coins", "#ffe066"));
+        this.particles.burst({ x: b.x + 16, y: b.y }, "#ffe066", 10, 120);
+        this.audio.coin();
+      } else if (b.reward === "energy") {
+        this.energyDrops.push(new EnergyOrb(sx, sy, false));
+      } else if (b.reward === "charm") {
+        this.tameSlotItems.push(new TameSlotItem(sx, sy, false));
+      } else {
+        this.pickups.push(new Pickup(sx, sy, b.reward, b.rewardElement || "fire", false));
+      }
+    }
   }
 
-  cast(targetX, targetY) {
-    if (this.player.cooldown > 0 || this.state !== "playing") return;
+  shatterBrick(b) {
+    if (b.broken) return;
+    b.broken = true;
+    this.particles.brickShatter(b.x, b.y);
+    this.audio.play(135, 0.11, "sawtooth", 60);
+  }
+
+  attemptTame(monster) {
+    if (monster.boss) {
+      this.floaters.push(new Floater(monster.x, monster.y - 14, "Boss cannot be tamed!", "#ff8787"));
+      return;
+    }
+    const permanentAllies = this.allies.filter(a => !a.dead && a.summonLife === undefined);
+    if (permanentAllies.length >= this.tameSlots) {
+      this.floaters.push(new Floater(this.player.x - 20, this.player.y - 14, "Tame slots full!", "#ffe08a"));
+      return;
+    }
+    if (Math.random() <= 0.75) {
+      monster.dead = true;
+      const ally = new Ally(monster);
+      this.allies.push(ally);
+      this.floaters.push(new Floater(monster.x - 10, monster.y - 14, "Tamed!", "#f2dc6d"));
+      this.particles.burst(center(monster), "#f2dc6d", 16, 150);
+      this.audio.powerup();
+    } else {
+      this.floaters.push(new Floater(monster.x - 10, monster.y - 14, "Resisted!", "#ffb4a2"));
+      this.audio.play(180, 0.08, "triangle");
+    }
+  }
+
+  spawnRareUnion(element) {
+    const p = center(this.player);
+    for (let i = 0; i < 5; i++) {
+      const helper = new Ally({ type: element, x: p.x - 50 + i * 24, y: this.player.y - 16 }, 15);
+      this.allies.push(helper);
+    }
+  }
+
+  findAssistedAim(skill) {
+    const origin = center(this.player);
+    const dir = { x: this.player.facingDir, y: 0 };
+    let best = null;
+    for (const m of this.monsters) {
+      if (m.dead) continue;
+      if (skill.element === "tame" ? (m.boss || !m.canBeHit("tame")) : !m.canBeHit(skill.element, this.buffs.ace > 0)) continue;
+      const mc = center(m);
+      const dx = mc.x - origin.x;
+      const dy = mc.y - origin.y;
+      const d = Math.hypot(dx, dy);
+      if (!d || d > skill.range + 40) continue;
+      const ndx = dx / d;
+      const ndy = dy / d;
+      const dot = ndx * dir.x + ndy * dir.y;
+      if (dot < 0.65) continue; // ~50 degree forward cone
+      const score = d * (1 + (1 - dot) * 0.6);
+      if (!best || score < best.score) best = { x: ndx, y: ndy, score };
+    }
+    return best ? { x: best.x, y: best.y } : dir;
+  }
+
+  cast(worldTargetX, worldTargetY) {
+    if (this.state !== "playing" || this.player.cooldown > 0) return false;
     const skill = SKILLS[this.player.selectedSkill];
     const origin = center(this.player);
-    const aimX = targetX ?? origin.x + this.player.facing.x * 100;
-    const aimY = targetY ?? origin.y + this.player.facing.y * 100;
-    const angle = Math.atan2(aimY - origin.y, aimX - origin.x);
-    const offsets=this.buffs.upgrade>0 && this.upgradeMode==="spread" && skill.element!=="tame"?[-0.23,0,0.23]:[0];
-    for(const offset of offsets)this.spells.push(new Spell(origin.x, origin.y, Math.cos(angle+offset) * 420, Math.sin(angle+offset) * 420, skill));
-    this.player.cooldown = skill.cooldown / 1000;
-    this.audio.play(skill.element === "tame" ? 500 : 300, 0.06);
+    let aim;
+
+    if (worldTargetX !== undefined && worldTargetY !== undefined) {
+      const dx = worldTargetX - origin.x;
+      const dy = worldTargetY - origin.y;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      aim = { x: dx / len, y: dy / len };
+      if (Math.abs(dx) > 4) this.player.facingDir = dx >= 0 ? 1 : -1;
+    } else {
+      aim = this.findAssistedAim(skill);
+    }
+
+    const speed = 460;
+    const ace = this.buffs.ace > 0;
+    const upgraded = this.buffs.upgrade > 0 && skill.element !== "tame";
+    const explosive = upgraded && this.buffs.upgradeMode === "explode";
+    const angles = upgraded && this.buffs.upgradeMode === "spread" ? [-0.22, 0, 0.22] : [0];
+    const baseAngle = Math.atan2(aim.y, aim.x);
+
+    for (const offset of angles) {
+      const a = baseAngle + offset;
+      this.spells.push(
+        new Spell(
+          origin.x - 7 + Math.cos(a) * 14,
+          origin.y - 7 + Math.sin(a) * 10,
+          Math.cos(a) * speed,
+          Math.sin(a) * speed,
+          skill.element,
+          skill.damage,
+          skill.range,
+          "player",
+          ace,
+          explosive
+        )
+      );
+    }
+
+    this.player.cooldown = skill.cooldown;
+    this.player.castAnimTimer = 0.2;
+    this.audio.play(skill.element === "tame" ? 560 : 440, 0.06, "triangle", 320);
+    return true;
   }
 
   castCharged() {
     if (this.state !== "playing" || this.player.cooldown > 0) return false;
-    const element = SKILLS[this.player.selectedSkill].element;
+    const skill = SKILLS[this.player.selectedSkill];
+
     if (this.energy < ENERGY_PER_CHARGE) {
-      this.floaters.push(new Floater(this.player.x - 30, this.player.y - 20, "Need a full charge", "#bbabed"));
+      this.floaters.push(new Floater(this.player.x - 24, this.player.y - 18, "Need 1 Energy Orb", "#d8b4ff"));
       return false;
     }
-    if (element === "tame") {
-      const ready = this.allies.filter(ally => !ally.dead && !ally.special && this.monsters.some(m => !m.dead && m.canBeHit(ally.type)));
+
+    if (skill.element === "tame") {
+      const ready = this.allies.filter(a => !a.dead);
       if (!ready.length) {
-        this.floaters.push(new Floater(this.player.x - 30, this.player.y - 20, "No allies ready / no targets", "#bbabed"));
+        this.floaters.push(new Floater(this.player.x - 24, this.player.y - 18, "No allies ready", "#ffe08a"));
         return false;
       }
-      ready.forEach(ally => ally.useSpecial());
+      for (const ally of ready) {
+        const pulse = new AreaAttack(center(ally), ally.type, 165, 48, false);
+        pulse.ace = this.buffs.ace > 0;
+        this.areaAttacks.push(pulse);
+        this.particles.burst(center(ally), ELEMENT_COLORS[ally.type], 14, 150);
+      }
     } else {
-      const pulse=new AreaAttack(center(this.player), element, 170, 42);pulse.ace=this.buffs.ace>0;this.areaAttacks.push(pulse);
+      const radius = Math.round(135 * CHARGED_RANGE_MULTIPLIER);
+      const pulse = new AreaAttack(center(this.player), skill.element, radius, 54, false);
+      pulse.ace = this.buffs.ace > 0;
+      this.areaAttacks.push(pulse);
     }
+
     this.energy -= ENERGY_PER_CHARGE;
-    this.player.cooldown = 0.7;
-    this.audio.play(620, 0.15, "triangle");
+    this.player.cooldown = 0.55;
+    this.player.castAnimTimer = 0.28;
+    this.shakeTimer = 0.22;
+    this.audio.play(640, 0.16, "triangle", 220);
     return true;
   }
 
-  tryTame(monster) {
-    if (monster.dead || !monster.canBeHit("tame")) return;
-    if(this.level===1 && this.allies.some(a=>!a.dead&&a.summonLife===undefined&&a.type===monster.type)){
-      this.floaters.push(new Floater(monster.x-25,monster.y-15,"Try another element", "#f2dc6d"));return;
-    }
-    if (this.allies.filter(a=>!a.dead&&a.summonLife===undefined).length >= this.tameSlots) {
-      this.floaters.push(new Floater(monster.x - 8, monster.y - 8, "No slot", "#f8f0ce"));
+  checkGoalFlagpole(dt) {
+    const goalX = this.levelData.goalX;
+    if (this.player.x + this.player.w < goalX) return;
+
+    // In World 1-3, check if the Wildwood Guardian boss is still alive
+    const livingBoss = this.monsters.find(m => m.boss && !m.dead);
+    if (livingBoss) {
+      this.player.x = goalX - this.player.w - 2;
+      this.player.vx = -120;
+      this.floaters.push(new Floater(goalX - 80, this.player.y - 20, "Defeat the Guardian first!", "#ff8787"));
       return;
     }
-    if (Math.random() < 0.75) {
-      monster.dead = true;
-      this.allies.push(new Ally(monster));
-      this.tamedElements.add(monster.type);
-      this.floaters.push(new Floater(monster.x - 8, monster.y - 8, "Tamed!", "#f2dc6d"));
-      this.particles.burst(center(monster), "#f2dc6d", 28);
-      this.audio.play(820, 0.1, "triangle");
-    } else {
-      this.floaters.push(new Floater(monster.x - 8, monster.y - 8, "Failed", "#ff7373"));
-      this.particles.burst(center(monster), "#ff7373", 10);
+
+    // Trigger Mario Flagpole Stage Clear!
+    this.state = "stageclear";
+    clearInput();
+    if (pauseButton) pauseButton.disabled = true;
+
+    const grabHeightRatio = clamp(
+      (this.levelData.goalBottomY - (this.player.y + this.player.h)) /
+      Math.max(1, this.levelData.goalBottomY - this.levelData.goalTopY),
+      0,
+      1
+    );
+    const bonusCoins = Math.round(10 + grabHeightRatio * 40);
+    this.player.coins += bonusCoins;
+    this.flagBonus = bonusCoins;
+    this.stageClearTimer = 1.45;
+    this.flagProgress = 0;
+
+    this.floaters.push(new Floater(goalX - 30, this.player.y - 24, `STAGE CLEAR! +${bonusCoins} Coins`, "#ffe066"));
+    this.particles.burst({ x: goalX, y: this.player.y }, "#ffe066", 28, 220);
+    this.audio.fanfare();
+  }
+
+  showLevelCompleteScreen() {
+    this.state = "levelcomplete";
+    const screen = levelCompleteScreen;
+    if (screen) {
+      const eyebrow = screen.querySelector(".eyebrow");
+      const title = screen.querySelector("h2");
+      const body = screen.querySelector(".panel > p:not(.eyebrow)");
+      if (eyebrow) eyebrow.textContent = `WORLD ${this.levelData.code} CLEARED`;
+      if (title) title.innerHTML = `${this.levelData.name}<br><em>Complete!</em>`;
+      if (body) body.textContent = `Flagpole bonus: +${this.flagBonus || 0} coins · Total coins: ${this.player.coins}. Your health is restored for the next world!`;
+      if (nextLevelButton) nextLevelButton.textContent = `Enter World ${window.WildLevels.getLevel(this.level + 1).code} →`;
+      screen.classList.remove("hidden");
+      nextLevelButton?.focus({ preventScroll: true });
+    }
+  }
+
+  updateGuideUI() {
+    const progress = document.getElementById("lessonProgress");
+    const activeBuffs = document.getElementById("activeBuffs");
+    if (progress && this.levelData) {
+      const permAllies = this.allies.filter(a => !a.dead && a.summonLife === undefined).length;
+      progress.textContent = `WORLD ${this.levelData.code} · ${this.levelData.name} · Coins: ${this.player.coins} · Allies: ${permAllies}/${this.tameSlots} · Orbs: ${this.energy}/${MAX_ENERGY}`;
+    }
+    if (activeBuffs) {
+      const parts = [];
+      if (this.buffs.ace > 0) parts.push(`★ Ace ${Math.ceil(this.buffs.ace)}s`);
+      for (const el of ELEMENTS) {
+        if (this.buffs[el] > 0) parts.push(`◇ ${el} shield ${Math.ceil(this.buffs[el])}s`);
+      }
+      if (this.buffs.upgrade > 0) {
+        parts.push(`↗ ${this.buffs.upgradeMode === "spread" ? "3-Way Spread" : "Explosive Spells"}`);
+      }
+      activeBuffs.textContent = parts.length
+        ? `Active powers: ${parts.join(" · ")}`
+        : "Jump on foes or cast F/D/S spells · Bump ? blocks from underneath · Reach the Shrine Flagpole!";
     }
   }
 
   update(dt) {
-    if (this.state !== "playing") return;
-    this.elapsed+=dt;
-    for(const k of Object.keys(this.buffs))if(k!=="upgrade")this.buffs[k]=Math.max(0,this.buffs[k]-dt);
-    this.potionTimer-=dt;
-    if(this.potionTimer<=0){if(this.pickups.filter(p=>p.kind==="health").length<3){const p=this.freeSpot();this.pickups.push(new Pickup(p.x,p.y,"health"));}this.potionTimer=rand(12,20);}
-    this.player.update(dt);
-    updateAttackHolds(dt);
-    this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0) {
-      this.spawnMonster();
-      this.spawnTimer = this.level===1?rand(6,9):rand(2.2,4.4);
-    }
-    this.slotSpawnTimer -= dt;
-    if (this.slotSpawnTimer <= 0) {
-      this.spawnTameSlotItem();
-      this.slotSpawnTimer = rand(13, 20);
+    if (this.state === "stageclear") {
+      this.simTime += dt;
+      this.flagProgress = Math.min(1, this.flagProgress + dt * 1.1);
+      this.stageClearTimer -= dt;
+      this.particles.update(dt);
+      this.floaters.forEach(f => f.update(dt));
+      this.floaters = this.floaters.filter(f => f.life > 0);
+      if (this.stageClearTimer <= 0) this.showLevelCompleteScreen();
+      return;
     }
 
-    for (const group of [this.monsters, this.allies, this.spells, this.coins, this.treasures, this.tameSlotItems, this.energyDrops, this.pickups, this.areaAttacks, this.floaters]) {
-      for (const item of group) {
-        item.update(dt);
-        if (this.state !== "playing") return;
+    if (this.state !== "playing") return;
+
+    this.simTime += dt;
+    this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+
+    // Update held spell charges
+    for (const hold of attackHolds.values()) {
+      if (hold.triggered) continue;
+      hold.elapsed += dt;
+      if (hold.elapsed >= CHARGE_HOLD_SECONDS) {
+        hold.triggered = true;
+        selectSkill(hold.index);
+        this.castCharged();
       }
     }
-    this.particles.update(dt);
 
-    this.monsters = this.monsters.filter((monster) => !monster.dead);
-    this.allies = this.allies.filter((ally) => !ally.dead);
-    this.spells = this.spells.filter((spell) => !spell.dead);
-    this.energyDrops = this.energyDrops.filter(item => !item.dead);
-    this.areaAttacks = this.areaAttacks.filter(item => !item.dead);
-    this.coins = this.coins.filter((coin) => !coin.dead);
-    this.tameSlotItems = this.tameSlotItems.filter((item) => !item.dead);
-    this.floaters = this.floaters.filter((floater) => floater.life > 0);
-    this.pickups=this.pickups.filter(p=>!p.dead);
-    this.updateLesson();
-    if(this.state==="playing" && this.level===1 && this.elapsed>=60 && this.tamedElements.size===3){
-      this.state="levelcomplete";clearInput();pauseButton.disabled=true;
-      document.getElementById("levelCompleteScreen").classList.remove("hidden");
-      document.getElementById("nextLevelButton").focus({preventScroll:true});
+    // Update buff timers
+    for (const k of ["fire", "water", "grass", "ace"]) {
+      if (this.buffs[k] > 0) this.buffs[k] = Math.max(0, this.buffs[k] - dt);
     }
+
+    // Update block bounce animations
+    for (const b of this.blocks) {
+      if (b.bumpVel || b.bumpY) {
+        b.bumpY = (b.bumpY || 0) + (b.bumpVel || 0) * dt;
+        b.bumpVel = (b.bumpVel || 0) + 1200 * dt;
+        if (b.bumpY >= 0) { b.bumpY = 0; b.bumpVel = 0; }
+      }
+    }
+
+    // Update player
+    this.player.update(dt);
+    if (this.state !== "playing") return;
+
+    // Update monsters (and bail out if player died mid-frame!)
+    for (const m of this.monsters) {
+      m.update(dt);
+      if (this.state !== "playing") return;
+    }
+    this.monsters = this.monsters.filter(m => !m.dead);
+
+    // Update allies, spells, area attacks, pickups, coins
+    for (const ally of this.allies) ally.update(dt);
+    this.allies = this.allies.filter(a => !a.dead);
+
+    for (const spell of this.spells) spell.update(dt);
+    this.spells = this.spells.filter(s => !s.dead);
+
+    for (const atk of this.areaAttacks) atk.update(dt);
+    this.areaAttacks = this.areaAttacks.filter(a => !a.dead);
+
+    for (const c of this.coins) c.update(dt);
+    this.coins = this.coins.filter(c => !c.dead);
+
+    for (const o of this.energyDrops) o.update(dt);
+    this.energyDrops = this.energyDrops.filter(o => !o.dead);
+
+    for (const p of this.pickups) p.update(dt);
+    this.pickups = this.pickups.filter(p => !p.dead);
+
+    for (const item of this.tameSlotItems) item.update(dt);
+    this.tameSlotItems = this.tameSlotItems.filter(i => !i.dead);
+
+    this.particles.update(dt);
+    for (const f of this.floaters) f.update(dt);
+    this.floaters = this.floaters.filter(f => f.life > 0);
+
+    // Smooth Mario-style scrolling camera with look-ahead
+    const targetCamX = clamp(
+      this.player.x - WIDTH * 0.38 + this.player.facingDir * 48,
+      0,
+      Math.max(0, this.levelWidth - WIDTH)
+    );
+    this.camX += (targetCamX - this.camX) * Math.min(1, dt * 7.5);
+
+    this.checkGoalFlagpole(dt);
+    this.updateGuideUI();
+  }
+
+  drawBackground() {
+    const theme = this.theme || "day";
+    const grad = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+    if (theme === "day") {
+      grad.addColorStop(0, "#4ea8de");
+      grad.addColorStop(0.65, "#8ecae6");
+      grad.addColorStop(1, "#c9f0d4");
+    } else if (theme === "canopy") {
+      grad.addColorStop(0, "#12352c");
+      grad.addColorStop(0.6, "#1f5946");
+      grad.addColorStop(1, "#357a5b");
+    } else {
+      grad.addColorStop(0, "#121629");
+      grad.addColorStop(0.6, "#232946");
+      grad.addColorStop(1, "#2d3b38");
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Sun / Moon
+    if (theme === "day") {
+      ctx.fillStyle = "#fff3bf";
+      ctx.fillRect(780, 62, 44, 44);
+      ctx.fillStyle = "#ffd43b";
+      ctx.fillRect(786, 68, 32, 32);
+    } else if (theme === "fortress") {
+      ctx.fillStyle = "#f4f1de";
+      ctx.fillRect(760, 68, 38, 38);
+      ctx.fillStyle = "#232946";
+      ctx.fillRect(774, 72, 24, 24);
+    }
+
+    // Parallax clouds or fireflies
+    if (theme === "day") {
+      for (let i = 0; i < 8; i++) {
+        const cx = ((i * 210 - this.camX * 0.18 + this.simTime * 10) % (WIDTH + 180) + (WIDTH + 180)) % (WIDTH + 180) - 90;
+        const cy = 76 + (i % 3) * 44;
+        ctx.fillStyle = "rgba(255,255,255,0.88)";
+        ctx.fillRect(Math.round(cx), cy, 64, 20);
+        ctx.fillRect(Math.round(cx + 12), cy - 12, 38, 14);
+        ctx.fillStyle = "#d8effa";
+        ctx.fillRect(Math.round(cx + 4), cy + 16, 56, 4);
+      }
+    } else {
+      ctx.fillStyle = theme === "canopy" ? "#d8f5a2" : "#ffe066";
+      for (let i = 0; i < 18; i++) {
+        const fx = ((i * 97 - this.camX * 0.25 + Math.sin(this.simTime + i) * 18) % WIDTH + WIDTH) % WIDTH;
+        const fy = 80 + ((i * 71) % 360) + Math.cos(this.simTime * 2 + i) * 8;
+        ctx.globalAlpha = 0.4 + 0.5 * Math.abs(Math.sin(this.simTime * 2.5 + i));
+        ctx.fillRect(Math.round(fx), Math.round(fy), 4, 4);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Parallax far hills (Mario-style rounded pixel hills!)
+    const hillColorFar = theme === "day" ? "#5fa86c" : theme === "canopy" ? "#164233" : "#1d263b";
+    const hillColorNear = theme === "day" ? "#438a52" : theme === "canopy" ? "#1f543d" : "#263834";
+
+    for (let i = -1; i < 7; i++) {
+      const hx = Math.round(i * 240 - (this.camX * 0.25) % 240);
+      ctx.fillStyle = hillColorFar;
+      ctx.fillRect(hx + 24, 420, 170, 140);
+      ctx.fillRect(hx + 48, 390, 122, 32);
+      ctx.fillRect(hx + 76, 370, 66, 22);
+    }
+
+    for (let i = -1; i < 8; i++) {
+      const hx = Math.round(i * 190 - (this.camX * 0.45) % 190);
+      ctx.fillStyle = hillColorNear;
+      ctx.fillRect(hx + 16, 468, 136, 92);
+      ctx.fillRect(hx + 36, 444, 96, 26);
+    }
+  }
+
+  drawDecor(d) {
+    const x = Math.round(d.x);
+    const y = Math.round(d.y);
+    if (d.kind === "bush") {
+      ctx.fillStyle = "#1b4332";
+      ctx.fillRect(x, y - 22, 54, 22);
+      ctx.fillStyle = "#40916c";
+      ctx.fillRect(x + 4, y - 28, 46, 24);
+      ctx.fillStyle = "#74c69d";
+      ctx.fillRect(x + 12, y - 24, 16, 8);
+    } else if (d.kind === "tree") {
+      ctx.fillStyle = "#5c3d24";
+      ctx.fillRect(x + 18, y - 62, 18, 62);
+      ctx.fillStyle = "#1b4332";
+      ctx.fillRect(x - 6, y - 108, 66, 52);
+      ctx.fillStyle = "#2d6a4f";
+      ctx.fillRect(x, y - 122, 54, 52);
+      ctx.fillStyle = "#52b788";
+      ctx.fillRect(x + 10, y - 114, 24, 16);
+    } else if (d.kind === "lodge") {
+      // Wildwood rustic lodge (from Level 3!)
+      ctx.fillStyle = "#3d291c";
+      ctx.fillRect(x, y - 64, 96, 64);
+      ctx.fillStyle = "#7f5539";
+      ctx.fillRect(x + 6, y - 58, 84, 58);
+      // Roof
+      ctx.fillStyle = "#4a3222";
+      ctx.fillRect(x - 8, y - 78, 112, 18);
+      ctx.fillStyle = "#9c6644";
+      ctx.fillRect(x + 6, y - 92, 84, 16);
+      // Door & warm glowing windows
+      ctx.fillStyle = "#2b1d14";
+      ctx.fillRect(x + 38, y - 34, 20, 34);
+      ctx.fillStyle = "#ffe066";
+      ctx.fillRect(x + 14, y - 44, 16, 14);
+      ctx.fillRect(x + 66, y - 44, 16, 14);
+    } else if (d.kind === "shrine") {
+      // Mario Castle / Wildwood Goal Shrine!
+      ctx.fillStyle = "#2b2d42";
+      ctx.fillRect(x, y - 104, 112, 104);
+      ctx.fillStyle = "#5c677d";
+      ctx.fillRect(x + 6, y - 98, 100, 98);
+      // Battlements
+      for (let i = 0; i < 5; i++) {
+        ctx.fillStyle = "#8d99ae";
+        ctx.fillRect(x + 4 + i * 22, y - 114, 14, 16);
+      }
+      // Glowing magical archway
+      ctx.fillStyle = "#ffd43b";
+      ctx.fillRect(x + 34, y - 58, 44, 58);
+      ctx.fillStyle = "#16213e";
+      ctx.fillRect(x + 40, y - 52, 32, 52);
+      ctx.fillStyle = "#72efdd";
+      ctx.fillRect(x + 48, y - 40, 16, 26);
+    }
+  }
+
+  drawBlock(b) {
+    if (b.broken) return;
+    const x = Math.round(b.x);
+    const y = Math.round(b.y + (b.bumpY || 0));
+    const w = Math.round(b.w);
+    const h = Math.round(b.h);
+
+    if (b.kind === "ground") {
+      const dirt = this.theme === "fortress" ? "#4a3b36" : "#7f5539";
+      const dirtDark = this.theme === "fortress" ? "#332824" : "#5e3d28";
+      const grassTop = this.theme === "fortress" ? "#3b6e52" : "#52b788";
+      const grassBright = this.theme === "fortress" ? "#57946f" : "#80ed99";
+
+      ctx.fillStyle = dirt;
+      ctx.fillRect(x, y, w, h);
+      // Dirt pixel pebbles
+      ctx.fillStyle = dirtDark;
+      for (let gx = x; gx < x + w; gx += TILE) {
+        ctx.fillRect(gx + 6, y + 18, 6, 4);
+        ctx.fillRect(gx + 20, y + 36, 8, 5);
+        ctx.fillRect(gx + 10, y + 58, 7, 5);
+      }
+      // Lush pixel grass cap
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x, y, w, 12);
+      ctx.fillStyle = grassTop;
+      ctx.fillRect(x, y + 2, w, 9);
+      ctx.fillStyle = grassBright;
+      ctx.fillRect(x, y + 2, w, 4);
+    } else if (b.kind === "brick") {
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = this.theme === "fortress" ? "#6c757d" : "#b85d3b";
+      ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
+      ctx.fillStyle = this.theme === "fortress" ? "#adb5bd" : "#d98154";
+      ctx.fillRect(x + 2, y + 2, 12, 6);
+      ctx.fillRect(x + 18, y + 2, 11, 6);
+      ctx.fillRect(x + 2, y + 18, 8, 6);
+      ctx.fillRect(x + 14, y + 18, 15, 6);
+      // Mortar lines
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x, y + 15, w, 2);
+      ctx.fillRect(x + 15, y, 2, 15);
+      ctx.fillRect(x + 11, y + 15, 2, 17);
+    } else if (b.kind === "question") {
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x, y, w, h);
+      if (b.used) {
+        ctx.fillStyle = "#6c584c";
+        ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
+        ctx.fillStyle = "#4a3b32";
+        ctx.fillRect(x + 4, y + 4, 3, 3);
+        ctx.fillRect(x + w - 7, y + 4, 3, 3);
+        ctx.fillRect(x + 4, y + h - 7, 3, 3);
+        ctx.fillRect(x + w - 7, y + h - 7, 3, 3);
+      } else {
+        const pulse = Math.sin(this.simTime * 6) > 0;
+        ctx.fillStyle = pulse ? "#f59f00" : "#e67700";
+        ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
+        ctx.fillStyle = "#ffe066";
+        ctx.fillRect(x + 3, y + 3, w - 6, 4);
+        // Pixel "?" mark
+        ctx.fillStyle = "#1b141a";
+        ctx.font = "bold 20px monospace";
+        ctx.fillText("?", x + 11, y + 24);
+        ctx.fillStyle = "#fff9db";
+        ctx.fillText("?", x + 10, y + 23);
+      }
+    } else if (b.kind === "platform") {
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = b.style === "branch" ? "#3b7a44" : "#8d5b34";
+      ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
+      ctx.fillStyle = b.style === "branch" ? "#74c69d" : "#c48d5a";
+      ctx.fillRect(x + 2, y + 2, w - 4, 4);
+    } else if (b.kind === "pipe") {
+      // Classic Mario pipe styled as enchanted mossy emerald pipe!
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x - 4, y, w + 8, 22);
+      ctx.fillRect(x + 2, y + 20, w - 4, h - 20);
+      ctx.fillStyle = "#2b8a3e";
+      ctx.fillRect(x - 2, y + 2, w + 4, 18);
+      ctx.fillRect(x + 4, y + 22, w - 8, h - 22);
+      ctx.fillStyle = "#69db7c";
+      ctx.fillRect(x + 4, y + 3, 10, 16);
+      ctx.fillRect(x + 8, y + 22, 8, h - 22);
+      ctx.fillStyle = "#1b5e2b";
+      ctx.fillRect(x + w - 12, y + 3, 10, 16);
+      ctx.fillRect(x + w - 14, y + 22, 8, h - 22);
+    } else if (b.kind === "stone") {
+      ctx.fillStyle = "#1b141a";
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = "#7b8978";
+      ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
+      ctx.fillStyle = "#a3b18a";
+      ctx.fillRect(x + 3, y + 3, w - 6, 5);
+    }
+  }
+
+  drawGoalFlagpole() {
+    const gx = Math.round(this.levelData.goalX);
+    const topY = this.levelData.goalTopY;
+    const botY = this.levelData.goalBottomY;
+    const livingBoss = this.monsters.find(m => m.boss && !m.dead);
+
+    // Pole & base
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(gx - 4, topY, 10, botY - topY);
+    ctx.fillStyle = "#e9ecef";
+    ctx.fillRect(gx - 2, topY + 2, 6, botY - topY - 2);
+    // Golden orb on top
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(gx - 7, topY - 12, 16, 14);
+    ctx.fillStyle = "#fff9db";
+    ctx.fillRect(gx - 4, topY - 9, 6, 6);
+
+    // Banner flag (rises smoothly when stage cleared!)
+    const flagY = this.state === "stageclear"
+      ? Math.round(botY - 64 - (botY - topY - 82) * this.flagProgress)
+      : topY + 18;
+    ctx.fillStyle = "#1b141a";
+    ctx.fillRect(gx + 4, flagY, 46, 28);
+    ctx.fillStyle = livingBoss ? "#e03131" : "#51cf66";
+    ctx.fillRect(gx + 6, flagY + 2, 42, 24);
+    ctx.fillStyle = "#ffe066";
+    ctx.fillRect(gx + 20, flagY + 8, 12, 12);
+
+    if (livingBoss) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 107, 107, 0.75)";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(gx - 12, topY);
+      ctx.lineTo(gx - 12, botY);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  drawHUD() {
+    ctx.save();
+    // Crisp dark translucent top Mario HUD bar
+    ctx.fillStyle = "rgba(11, 22, 18, 0.84)";
+    ctx.fillRect(12, 10, WIDTH - 24, 48);
+    ctx.strokeStyle = "#486b56";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(12, 10, WIDTH - 24, 48);
+
+    // Mini Pixel Wizard Avatar badge on HUD!
+    ctx.fillStyle = "#162d24";
+    ctx.fillRect(20, 15, 38, 38);
+    ctx.strokeStyle = "#dfc38b";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(20, 15, 38, 38);
+    if (window.PixelWizard) {
+      window.PixelWizard.drawPixelWizard(ctx, window.MageAvatar?.appearance, {
+        x: 27,
+        y: 18,
+        scale: 1,
+        facing: 1,
+        anim: "idle",
+        frame: 0,
+        element: SKILLS[this.player.selectedSkill]?.element || "fire",
+      });
+    }
+
+    // HP Bar
+    ctx.font = "bold 11px 'Segoe UI', Arial, sans-serif";
+    ctx.fillStyle = "#dfc38b";
+    ctx.fillText("HP", 68, 26);
+    ctx.fillStyle = "#2b1d21";
+    ctx.fillRect(68, 31, 130, 14);
+    const hpRatio = clamp(this.player.health / this.player.maxHealth, 0, 1);
+    ctx.fillStyle = hpRatio > 0.35 ? "#51cf66" : "#ff6b6b";
+    ctx.fillRect(70, 33, Math.round(126 * hpRatio), 10);
+    ctx.font = "bold 10px monospace";
+    const hpText = `${Math.ceil(this.player.health)}/${this.player.maxHealth}`;
+    ctx.fillStyle = "#0e1412";
+    ctx.fillText(hpText, 111, 42);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(hpText, 110, 41);
+
+    // Coins
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(216, 28, 12, 14);
+    ctx.fillStyle = "#fff9db";
+    ctx.fillRect(218, 30, 4, 10);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 15px monospace";
+    ctx.fillText(`×${this.player.coins}`, 234, 40);
+
+    // Energy Orbs (5 violet pips)
+    ctx.fillStyle = "#d8b4ff";
+    ctx.font = "bold 11px 'Segoe UI', Arial, sans-serif";
+    ctx.fillText("ORBS", 312, 26);
+    for (let i = 0; i < MAX_ENERGY; i++) {
+      const ox = 312 + i * 18;
+      ctx.fillStyle = "#241933";
+      ctx.fillRect(ox, 31, 14, 14);
+      if (i < this.energy) {
+        ctx.fillStyle = "#a855f7";
+        ctx.fillRect(ox + 2, 33, 10, 10);
+        ctx.fillStyle = "#f3d9ff";
+        ctx.fillRect(ox + 4, 35, 4, 4);
+      }
+    }
+
+    // Allies counter
+    const permAllies = this.allies.filter(a => !a.dead && a.summonLife === undefined).length;
+    ctx.fillStyle = "#a9e34b";
+    ctx.font = "bold 11px 'Segoe UI', Arial, sans-serif";
+    ctx.fillText("ALLIES", 422, 26);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 14px monospace";
+    ctx.fillText(`${permAllies}/${this.tameSlots}`, 422, 43);
+
+    // Active Spell indicator
+    const sk = SKILLS[this.player.selectedSkill];
+    ctx.fillStyle = ELEMENT_COLORS[sk.element];
+    ctx.font = "bold 11px 'Segoe UI', Arial, sans-serif";
+    ctx.fillText("SPELL", 500, 26);
+    ctx.font = "bold 14px 'Segoe UI', Arial, sans-serif";
+    ctx.fillText(`${sk.name} [${sk.key.toUpperCase()}]`, 500, 43);
+
+    // World Name & Progress bar
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#dfc38b";
+    ctx.font = "bold 12px monospace";
+    ctx.fillText(`WORLD ${this.levelData.code} · ${this.levelData.name.toUpperCase()}`, WIDTH - 26, 27);
+    const prog = clamp(this.player.x / Math.max(1, this.levelData.goalX), 0, 1);
+    ctx.fillStyle = "#1c3329";
+    ctx.fillRect(WIDTH - 196, 34, 170, 10);
+    ctx.fillStyle = "#74c69d";
+    ctx.fillRect(WIDTH - 194, 36, Math.round(166 * prog), 6);
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(WIDTH - 30, 33, 4, 12);
+    ctx.textAlign = "left";
+
+    // Boss HP Bar when close to Wildwood Guardian
+    const boss = this.monsters.find(m => m.boss && !m.dead);
+    if (boss && Math.abs(boss.x - this.player.x) < WIDTH * 0.9) {
+      const bw = 360;
+      const bx = Math.round((WIDTH - bw) / 2);
+      ctx.fillStyle = "rgba(15, 12, 22, 0.88)";
+      ctx.fillRect(bx - 8, 66, bw + 16, 30);
+      ctx.strokeStyle = "#ffd43b";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx - 8, 66, bw + 16, 30);
+      ctx.fillStyle = "#ffe066";
+      ctx.font = "bold 11px monospace";
+      ctx.fillText(`WILDWOOD GUARDIAN (${boss.type.toUpperCase()})`, bx, 78);
+      ctx.fillStyle = "#331a1a";
+      ctx.fillRect(bx, 82, bw, 9);
+      ctx.fillStyle = ELEMENT_COLORS[boss.type];
+      ctx.fillRect(bx + 1, 83, Math.round((bw - 2) * clamp(boss.health / boss.maxHealth, 0, 1)), 7);
+    }
+
+    ctx.restore();
   }
 
   draw() {
-    drawMap(this);
-    for(const o of this.obstacles){
-      ctx.fillStyle="#142d24";ctx.fillRect(o.x-3,o.y+7,o.w+6,o.h);
-      pixelShape(o.x,o.y,[[0,9],[9,0],[o.w-9,0],[o.w,9],[o.w,o.h-7],[o.w-7,o.h],[7,o.h],[0,o.h-7]],"#75816a");
-      ctx.fillStyle="#a3ad83";ctx.fillRect(o.x+9,o.y+3,o.w-18,5);
-      ctx.fillStyle="#526044";ctx.fillRect(o.x+6,o.y+o.h-10,o.w-12,7);
-      ctx.strokeStyle="#45503f";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(o.x+o.w*.65,o.y+6);ctx.lineTo(o.x+o.w*.48,o.y+o.h*.48);ctx.lineTo(o.x+o.w*.61,o.y+o.h*.73);ctx.stroke();
-      for(let i=0;i<3;i++){ctx.fillStyle=i%2?"#759453":"#3e693c";ctx.fillRect(o.x+6+i*9,o.y+o.h-10-i%2*5,10,7);}
+    this.drawBackground();
+
+    ctx.save();
+    const shakeX = this.shakeTimer > 0 ? rand(-4, 4) : 0;
+    const shakeY = this.shakeTimer > 0 ? rand(-4, 4) : 0;
+    ctx.translate(Math.round(-this.camX + shakeX), Math.round(shakeY));
+
+    // Background decor
+    for (const d of this.decor) {
+      if (d.x + 140 < this.camX || d.x - 40 > this.camX + WIDTH) continue;
+      this.drawDecor(d);
     }
-    for(const p of this.pickups)p.draw();
-    for (const treasure of this.treasures) treasure.draw();
+
+    // Blocks & platforms
+    for (const b of this.blocks) {
+      if (b.broken || b.x + b.w < this.camX - 32 || b.x > this.camX + WIDTH + 32) continue;
+      this.drawBlock(b);
+    }
+
+    this.drawGoalFlagpole();
+
+    for (const c of this.coins) c.draw();
+    for (const o of this.energyDrops) o.draw();
+    for (const p of this.pickups) p.draw();
     for (const item of this.tameSlotItems) item.draw();
-    for (const coin of this.coins) coin.draw();
-    for (const orb of this.energyDrops) orb.draw();
-    for (const spell of this.spells) spell.draw();
     for (const ally of this.allies) ally.draw();
-    for (const monster of this.monsters) monster.draw();
+    for (const m of this.monsters) m.draw();
+
     this.player.draw();
-    for (const attack of this.areaAttacks) attack.draw();
+
+    for (const s of this.spells) s.draw();
+    for (const a of this.areaAttacks) a.draw();
     this.particles.draw();
-    for (const floater of this.floaters) floater.draw();
+    for (const f of this.floaters) f.draw();
+
+    // Charge hold ring around mage
     for (const hold of attackHolds.values()) {
       if (hold.triggered) continue;
       const p = center(this.player);
-      ctx.strokeStyle = this.energy >= ENERGY_PER_CHARGE ? ELEMENT_COLORS[SKILLS[hold.index].element] : "#85768f";
+      ctx.strokeStyle = this.energy >= ENERGY_PER_CHARGE
+        ? ELEMENT_COLORS[SKILLS[hold.index].element]
+        : "#85768f";
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, hold.elapsed / CHARGE_HOLD_SECONDS));
+      ctx.arc(p.x, p.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, hold.elapsed / CHARGE_HOLD_SECONDS));
       ctx.stroke();
     }
-    drawUI(this);
+
+    ctx.restore();
+
+    this.drawHUD();
   }
 }
 
-function drawMap(currentGame) {
-  ctx.fillStyle = "#244f2f";
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  for (let y = 0; y < HEIGHT; y += TILE) {
-    for (let x = 0; x < WIDTH; x += TILE) {
-      ctx.fillStyle = (x / TILE + y / TILE) % 2 === 0 ? "#2b6136" : "#285a34";
-      ctx.fillRect(x, y, TILE, TILE);
-      ctx.fillStyle = "rgba(255,255,255,0.04)";
-      ctx.fillRect(x + 5, y + 10, 3, 2);
-      ctx.fillRect(x + 20, y + 22, 5, 2);
+game = new Game();
+
+// Keyboard & Pointer controls
+document.addEventListener("keydown", (event) => {
+  const key = event.key.toLowerCase();
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " ", "spacebar"].includes(key)) {
+    event.preventDefault();
+  }
+
+  if (key === "escape" && !window.MageAvatar?.editing) {
+    if (game.state === "playing") setPaused(true);
+    else if (game.state === "paused") setPaused(false);
+    return;
+  }
+
+  if (key === "r" && game.state === "gameover") {
+    game.start();
+    return;
+  }
+
+  if (game.state !== "playing") return;
+
+  if (key === "arrowup" || key === " " || key === "spacebar") {
+    if (!keys.has("jump")) {
+      keys.add("jump");
+      game.player.requestJump();
+    }
+    return;
+  }
+
+  keys.add(key);
+
+  const skillIndex = SKILLS.findIndex(s => s.key === key);
+  if (skillIndex !== -1 && !attackHolds.has(key)) {
+    selectSkill(skillIndex);
+    attackHolds.set(key, { index: skillIndex, elapsed: 0, triggered: false });
+  }
+});
+
+document.addEventListener("keyup", (event) => {
+  const key = event.key.toLowerCase();
+  if (key === "arrowup" || key === " " || key === "spacebar") {
+    keys.delete("jump");
+    game.player.releaseJump();
+    return;
+  }
+
+  keys.delete(key);
+
+  const hold = attackHolds.get(key);
+  if (hold) {
+    attackHolds.delete(key);
+    if (!hold.triggered && game.state === "playing") {
+      selectSkill(hold.index);
+      game.cast();
     }
   }
-  ctx.fillStyle = "#8c7042";
-  for (let x = 0; x < WIDTH; x += 16) ctx.fillRect(x, 328 + Math.sin(x / 54) * 10, 16, 22);
-  for (let y = 80; y < HEIGHT; y += 16) ctx.fillRect(472 + Math.cos(y / 64) * 10, y, 22, 16);
+});
 
-  for (const item of currentGame.decor) {
-    if (item.kind === "rock") {
-      ctx.fillStyle = "#59645e";
-      ctx.fillRect(Math.round(item.x), Math.round(item.y), 14, 9);
-      ctx.fillStyle = "#879087";
-      ctx.fillRect(Math.round(item.x + 3), Math.round(item.y + 1), 5, 3);
-    } else {
-      ctx.fillStyle = "#ffd1ee";
-      ctx.fillRect(Math.round(item.x), Math.round(item.y), 3, 3);
-      ctx.fillStyle = "#ffe86b";
-      ctx.fillRect(Math.round(item.x + 3), Math.round(item.y + 2), 3, 3);
-    }
-  }
+window.addEventListener("blur", () => {
+  if (game.state === "playing") setPaused(true);
+  else clearInput();
+});
 
-  for (const bush of currentGame.bushes) drawBush(bush.x, bush.y);
-}
+canvas?.addEventListener("click", (event) => {
+  if (game.state !== "playing") return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = WIDTH / Math.max(1, rect.width);
+  const scaleY = HEIGHT / Math.max(1, rect.height);
+  const worldX = (event.clientX - rect.left) * scaleX + game.camX;
+  const worldY = (event.clientY - rect.top) * scaleY;
+  game.cast(worldX, worldY);
+  canvas.focus({ preventScroll: true });
+});
 
-function drawBush(x, y) {
-  ctx.fillStyle = "#163d22";
-  ctx.fillRect(x + 4, y + 10, 26, 18);
-  ctx.fillStyle = "#2f8b43";
-  ctx.fillRect(x, y + 12, 18, 15);
-  ctx.fillRect(x + 12, y + 4, 18, 19);
-  ctx.fillRect(x + 22, y + 13, 16, 13);
-  ctx.fillStyle = "#4db85e";
-  ctx.fillRect(x + 9, y + 9, 6, 4);
-  ctx.fillRect(x + 24, y + 12, 6, 4);
-}
-
-function drawHealthBar(entity, color) {
-  const x = Math.round(entity.x);
-  const y = Math.round(entity.y - 9);
-  ctx.fillStyle = "#23131a";
-  ctx.fillRect(x, y, entity.w, 4);
-  ctx.fillStyle = color;
-  ctx.fillRect(x, y, Math.max(0, (entity.health / entity.maxHealth) * entity.w), 4);
-}
-
-function drawUI(currentGame) {
-  const player = currentGame.player;
-  ctx.fillStyle = "rgba(16, 16, 24, 0.86)";
-  ctx.fillRect(12, 12, WIDTH - 24, 42);
-  ctx.strokeStyle = "#d2b35f";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(12, 12, WIDTH - 24, 42);
-
-  ctx.fillStyle = "#f8f0ce";
-  ctx.font = "18px 'Courier New'";
-  ctx.fillText("HP", 26, 39);
-  ctx.fillStyle = "#331922";
-  ctx.fillRect(62, 24, 164, 16);
-  ctx.fillStyle = "#ff5252";
-  ctx.fillRect(62, 24, (player.health / player.maxHealth) * 164, 16);
-  ctx.strokeStyle = "#f8f0ce";
-  ctx.strokeRect(62, 24, 164, 16);
-
-  ctx.fillStyle = "#ffd45c";
-  ctx.fillText(`Coins ${player.coins}`, 252, 39);
-  ctx.fillStyle = "#f8f0ce";
-  ctx.fillText(`Skill ${SKILLS[player.selectedSkill].name}`, 390, 39);
-  ctx.fillText(`Allies ${currentGame.allies.filter(a=>a.summonLife===undefined&&!a.dead).length}/${currentGame.tameSlots}`, 560, 39);
-  const ready = player.cooldown <= 0 ? "Ready" : `${player.cooldown.toFixed(1)}s`;
-  ctx.fillText(ready, 690, 39);
-
-  drawChargeMeter(currentGame);
-
-  SKILLS.forEach((skill, index) => {
-    const x = 810 + index * 32;
-    ctx.fillStyle = index === player.selectedSkill ? "#f8f0ce" : "#3a2f27";
-    ctx.fillRect(x, 21, 24, 24);
-    ctx.fillStyle = ELEMENT_COLORS[skill.element];
-    ctx.fillRect(x + 5, 26, 14, 14);
-    ctx.fillStyle = "#101018";
-    ctx.font = "12px 'Courier New'";
-    ctx.fillText(skill.key.toUpperCase(), x + 8, 38);
+spellButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    selectSkill(Number(button.dataset.skill));
+    canvas?.focus({ preventScroll: true });
   });
-}
+});
 
-function loop(time) {
-  const dt = Math.min(0.033, (time - lastTime) / 1000 || 0);
-  lastTime = time;
+startButton?.addEventListener("click", () => {
+  if (typeof window.beginWithMage === "function") window.beginWithMage();
+  else game.start();
+});
+restartButton?.addEventListener("click", () => game.start());
+pauseButton?.addEventListener("click", () => setPaused(game.state !== "paused"));
+resumeButton?.addEventListener("click", () => setPaused(false));
+nextLevelButton?.addEventListener("click", () => game.nextLevel());
+
+muteButton?.addEventListener("click", () => {
+  soundMuted = !soundMuted;
+  muteButton.setAttribute("aria-pressed", String(soundMuted));
+  muteButton.setAttribute("aria-label", soundMuted ? "Sound muted. Enable sound" : "Sound enabled. Mute sound");
+  muteButton.textContent = soundMuted ? "Sound off" : "Sound on";
+});
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
+  lastTime = now;
   game.update(dt);
   game.draw();
   requestAnimationFrame(loop);
 }
 
-function canvasPoint(event) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: ((event.clientX - rect.left) / rect.width) * WIDTH,
-    y: ((event.clientY - rect.top) / rect.height) * HEIGHT,
-  };
-}
-
-window.addEventListener("keydown", (event) => {
-
-  if(window.MageAvatar?.editing)return;
-  const key = event.key.toLowerCase();
-  if (key === "escape" && !event.repeat) {
-    setPaused(game.state === "playing");
-    return;
-  }
-  if (key === " " && event.target instanceof HTMLButtonElement) return;
-  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) event.preventDefault();
-  keys.add(key);
-  const skillIndex = SKILLS.findIndex((skill) => skill.key === key);
-  if (skillIndex >= 0 && game.state === "playing") {
-    selectSkill(skillIndex);
-    if (game.state === "playing" && !event.repeat && !attackHolds.has(key)) {
-      attackHolds.set(key, { index: skillIndex, elapsed: 0, triggered: false });
-    }
-  }
-  if (key === " " && game.state === "playing" && !event.repeat) game.cast();
-  if (key === "r" && game.state === "gameover") game.start();
+requestAnimationFrame((now) => {
+  lastTime = now;
+  loop(now);
 });
-
-window.addEventListener("keyup", (event) => {
-  const key = event.key.toLowerCase();
-  keys.delete(key);
-  const hold = attackHolds.get(key);
-  attackHolds.delete(key);
-  if (hold && !hold.triggered && game.state === "playing") {
-    selectSkill(hold.index);
-    game.cast();
-  }
-});
-canvas.addEventListener("click", (event) => {
-  const point = canvasPoint(event);
-  game.cast(point.x, point.y);
-});
-
-startButton.addEventListener("click", () => window.beginWithMage ? window.beginWithMage() : game.start());
-restartButton.addEventListener("click", () => game.start());
-muteButton.addEventListener("click", () => {
-  soundMuted = !soundMuted;
-  muteButton.textContent = soundMuted ? "Sound off" : "Sound on";
-  muteButton.setAttribute("aria-pressed", String(soundMuted));
-  muteButton.setAttribute("aria-label", soundMuted ? "Sound muted. Enable sound" : "Sound enabled. Mute sound");
-  if (!soundMuted) game.audio.play(440, 0.05);
-});
-
-pauseButton.addEventListener("click", () => setPaused(game.state === "playing"));
-resumeButton.addEventListener("click", () => setPaused(false));
-spellButtons.forEach((button, index) => button.addEventListener("click", () => {
-  if (game.state !== "playing") return;
-  selectSkill(index);
-  canvas.focus({ preventScroll: true });
-}));
-window.addEventListener("blur", () => { clearInput(); setPaused(true); });
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { clearInput(); setPaused(true); }
-});
-
-game = new Game();
-requestAnimationFrame(loop);
-// Code-drawn pixel silhouettes keep the game self-contained and crisp at any scale.
-function pixelRect(x, y, w, h, color) {
-  ctx.fillStyle = color;
-  ctx.fillRect(Math.round(x), Math.round(y), w, h);
-}
-
-function pixelShape(x, y, points, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  points.forEach(([px, py], i) => i ? ctx.lineTo(x + px, y + py) : ctx.moveTo(x + px, y + py));
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawMage(x, y, facing, time, gem) {
-  const step = Math.round(Math.sin(time) * 2);
-  pixelRect(x + 1, y + 26, 26, 4, '#10221ca0');
-  pixelRect(x + 5, y + 23 + step, 6, 6, '#231e31');
-  pixelRect(x + 15, y + 23 - step, 6, 6, '#231e31');
-  pixelShape(x, y, [[5,9],[20,9],[25,25],[0,25]], '#33274f');
-  pixelShape(x, y, [[9,10],[19,10],[21,24],[5,24]], '#6652a0');
-  pixelRect(x + 9, y + 12, 3, 12, '#a18bcc');
-  pixelRect(x + 5, y + 21, 16, 2, '#d6b96f');
-  pixelRect(x + 8, y + 4, 12, 8, '#dbb899');
-  pixelRect(x + (facing.x < 0 ? 9 : 15), y + 7, 3, 2, '#2b2541');
-  pixelRect(x + 6, y + 1, 16, 4, '#30263f');
-  pixelShape(x, y, [[-3,3],[3,-1],[8,-14],[15,-18],[19,-13],[15,-12],[21,-1],[27,3]], '#362852');
-  pixelShape(x, y, [[6,-2],[10,-13],[15,-16],[13,-10],[17,-2]], '#7b63b0');
-  pixelRect(x + 4, y - 2, 18, 3, '#c8a766');
-  pixelRect(x + 13, y - 2, 3, 3, gem);
-  const staffX = x + (facing.x < 0 ? -5 : 28);
-  pixelRect(staffX, y + 4, 3, 25, '#54392f');
-  pixelRect(staffX, y + 5, 1, 22, '#b58b59');
-  pixelRect(staffX - 3, y, 9, 7, '#d5b67a');
-  pixelShape(staffX, y, [[1,-7],[5,-2],[1,3],[-3,-2]], gem);
-  pixelRect(staffX, y - 4, 2, 3, '#fff4d9');
-  pixelRect(staffX - 1, y + 12, 5, 4, '#dbb899');
-}
-
-function drawCreature(x, y, type, time, digging) {
-  const step = Math.round(Math.sin(time) * 2);
-  pixelRect(x, y + 22, 27, 4, '#10221c99');
-  if (type === 'grass') {
-    // Root feet and branch arms give the bush a walking silhouette.
-    pixelRect(x + 5, y + 17 + step, 5, 9, '#7d5938');
-    pixelRect(x + 2, y + 24 + step, 9, 3, '#ba8a50');
-    pixelRect(x + 17, y + 17 - step, 5, 9, '#7d5938');
-    pixelRect(x + 17, y + 24 - step, 9, 3, '#ba8a50');
-    pixelRect(x - 4, y + 11 - step, 7, 4, '#84623b');
-    pixelRect(x + 24, y + 9 + step, 7, 4, '#84623b');
-    const bob = digging ? 5 + step : step;
-    pixelShape(x, y + bob, [[-5,7],[0,2],[0,-3],[8,-3],[12,-8],[20,-5],[22,0],[28,2],[31,11],[25,20],[2,20],[-4,15]], '#204c2e');
-    pixelRect(x - 1, y + bob + 1, 25, 15, '#397f3d');
-    pixelRect(x + 4, y + bob - 4, 13, 9, '#589f45');
-    pixelRect(x - 3, y + bob + 6, 9, 7, '#66ad4b');
-    pixelRect(x + 18, y + bob + 1, 9, 8, '#4a903e');
-    pixelRect(x + 8, y + bob - 4, 6, 3, '#98c962');
-    pixelRect(x + 20, y + bob + 10, 6, 3, '#75b44c');
-    pixelRect(x + 5, y + bob + 8, 6, 5, '#182f24');
-    pixelRect(x + 16, y + bob + 8, 6, 5, '#182f24');
-    pixelRect(x + 7, y + bob + 9, 3, 2, '#e6eaa0');
-    pixelRect(x + 17, y + bob + 9, 3, 2, '#e6eaa0');
-    pixelRect(x + 11, y + bob + 15, 5, 2, '#182f24');
-    pixelRect(x + 2, y + bob + 2, 3, 3, '#df9d81');
-    pixelRect(x + 22, y + bob + 4, 3, 3, '#df9d81');
-    if (digging) pixelRect(x - 4, y + 23, 34, 4, '#987144');
-  } else if (type === 'fire') {
-    // Swept flame-feather wings, hooked beak, crest, and talons.
-    const flap = Math.round(Math.sin(time) * 5);
-    pixelShape(x,y,[[-12,1+flap],[-5,4+flap],[-8,-5+flap],[5,5],[10,16],[-1,18]],'#bd4234');
-    pixelShape(x,y,[[37,1+flap],[30,4+flap],[33,-5+flap],[20,5],[15,16],[26,18]],'#bd4234');
-    pixelShape(x,y,[[-9,3+flap],[3,8],[8,15],[-1,13]],'#ff9a40');
-    pixelShape(x,y,[[34,3+flap],[22,8],[17,15],[26,13]],'#ff9a40');
-    pixelShape(x,y,[[6,15],[19,15],[23,29],[16,24],[12,31],[9,24],[2,29]],'#d84f31');
-    pixelShape(x,y,[[7,4],[12,-7],[16,0],[22,-3],[19,6],[21,17],[16,23],[8,23],[4,16]],'#e76d32');
-    pixelShape(x,y,[[9,8],[16,8],[18,17],[13,23],[8,18]],'#ffd473');
-    pixelRect(x+5,y+5,6,4,'#562637');
-    pixelRect(x+16,y+5,6,4,'#562637');
-    pixelRect(x+8,y+5,3,2,'#fff5c2');
-    pixelRect(x+16,y+5,3,2,'#fff5c2');
-    pixelShape(x,y,[[10,9],[17,9],[13,15]],'#ffec98');
-    pixelRect(x+6,y+23,3,4,'#ebbc66');
-    pixelRect(x+17,y+23,3,4,'#ebbc66');
-    pixelRect(x+4,y+26,7,2,'#ebbc66');
-    pixelRect(x+16,y+26,7,2,'#ebbc66');
-  } else {
-    // Low, rounded jelly silhouette with squash and stretch, rather than a pointed droplet.
-    const squash=Math.sin(time)*1.5;
-    ctx.save();ctx.translate(x+12,y+24);ctx.scale(1+squash*.025,1-squash*.035);
-    ctx.fillStyle='#17495f';ctx.beginPath();ctx.ellipse(0,-9,17,12,0,Math.PI,Math.PI*2);ctx.quadraticCurveTo(21,3,7,2);ctx.quadraticCurveTo(0,5,-8,2);ctx.quadraticCurveTo(-21,3,-17,-9);ctx.fill();
-    ctx.fillStyle='#52bbd5';ctx.beginPath();ctx.ellipse(0,-9,14,10,0,Math.PI,Math.PI*2);ctx.quadraticCurveTo(17,0,5,0);ctx.quadraticCurveTo(-14,3,-14,-9);ctx.fill();
-    ctx.fillStyle='#b8f5ed';ctx.beginPath();ctx.ellipse(-6,-14,5,2.5,-.4,0,Math.PI*2);ctx.fill();
-    pixelRect(-8,-9,4,5,'#133e55');pixelRect(5,-9,4,5,'#133e55');pixelRect(-7,-9,1,2,'#fff9dc');pixelRect(6,-9,1,2,'#fff9dc');
-    ctx.strokeStyle='#24657a';ctx.lineWidth=2;ctx.beginPath();ctx.arc(0,-4,3,0,Math.PI);ctx.stroke();ctx.restore();
-  }
-}
-
-function drawBurrow(monster) {
-  for (const point of monster.trail) {
-    ctx.globalAlpha = Math.max(0, point.life / 0.65) * 0.65;
-    pixelRect(point.x + 3, point.y + 15, 21, 6, '#59472e');
-    pixelRect(point.x + 7, point.y + 12, 13, 4, '#a68551');
-  }
-  ctx.globalAlpha = 1;
-  const x = Math.round(monster.x), y = Math.round(monster.y);
-  const shake = Math.round(Math.sin(monster.animationTime * 3) * 2);
-  pixelShape(x, y, [[-5,22],[1,15],[5,15],[7,9+shake],[18,8+shake],[23,14],[27,16],[31,23]], '#57442e');
-  pixelRect(x + 2, y + 15 + shake, 23, 5, '#967147');
-  pixelRect(x + 7, y + 10 + shake, 13, 5, '#bd975d');
-  pixelRect(x + 10, y + 9 + shake, 6, 2, '#c8af75');
-  pixelRect(x + 13, y + 14, 3, 6, '#483a2c');
-  pixelRect(x + 16, y + 19, 7, 2, '#483a2c');
-  pixelRect(x - 4, y + 10 - shake, 3, 3, '#b48a51');
-  pixelRect(x + 29, y + 15 + shake, 3, 3, '#b48a51');
-  if (monster.burrowState === 'warning') {
-    ctx.strokeStyle = '#edcc7c';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x + monster.w / 2, y + monster.h / 2, 44, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = '#edcc7c';
-    ctx.font = "bold 18px 'Courier New'";
-    ctx.fillText('!', x + 8, y - 5);
-  }
-}
-
-function drawDashWarning(monster) {
-  ctx.fillStyle = '#ffe1a1'; ctx.font = "bold 18px 'Courier New'";
-  ctx.fillText('!', monster.x + 9, monster.y - 13);
-}
-
-function drawFireDash(monster) {
-  const origin = center(monster);
-  ctx.save();
-  ctx.translate(Math.round(origin.x), Math.round(origin.y));
-  ctx.rotate(Math.atan2(monster.dashDirection.y, monster.dashDirection.x));
-  const flicker = Math.round(Math.sin(monster.animationTime * 3) * 4);
-  pixelShape(0,0,[[-40-flicker,-8],[-20,-6],[-31,-15],[-7,-12],[11,-10],[17,0],[11,10],[-8,12],[-33,13],[-21,5],[-44+flicker,4]],'#db5730');
-  pixelShape(0,0,[[-28,-5],[-9,-9],[9,-7],[14,0],[8,8],[-9,8],[-30,5],[-17,0]],'#ffac44');
-  pixelShape(0,0,[[-10,-4],[7,-5],[11,0],[6,5],[-13,4],[-5,0]],'#fff2ac');
-  pixelRect(-39, -13 + flicker, 3, 3, '#f2b75c');
-  pixelRect(-48, 8 - flicker, 4, 2, '#e77939');
-  ctx.restore();
-}
-
-class EnergyOrb {
-  constructor(x,y) { this.x=x;this.y=y;this.w=14;this.h=14;this.dead=false;this.phase=0; }
-  update(dt) {
-    if(expirePickup(this,dt))return;
-    this.phase+=dt*4;
-    if(game.energy<ENERGY_PER_CHARGE*MAX_CHARGES && rectsOverlap(this,game.player)) {
-      game.energy=Math.min(ENERGY_PER_CHARGE*MAX_CHARGES,game.energy+1);
-      this.dead=true;
-      game.floaters.push(new Floater(this.x,this.y-14,"+1 energy","#c9acff"));
-      game.audio.play(760,0.1,"sine");
-    }
-  }
-  draw(){
-    const y=this.y+Math.sin(this.phase)*2;
-    ctx.fillStyle='#b68aff33';ctx.beginPath();ctx.arc(this.x+7,y+7,13,0,Math.PI*2);ctx.fill();
-    pixelShape(this.x,y,[[7,-1],[14,7],[7,15],[0,7]],'#a879ef');
-    pixelShape(this.x,y,[[7,2],[11,7],[7,11],[4,7]],'#eee0ff');
-  }
-}
-
-class AreaAttack {
-  constructor(origin,element,radius,damage){
-    this.x=origin.x;this.y=origin.y;this.element=element;this.maxRadius=radius;this.damage=damage;
-    this.age=0;this.life=0.6;this.dead=false;this.hits=new Set();
-  }
-  update(dt){
-    if(this.dead)return;
-    this.age+=dt;
-    const radius=this.maxRadius*Math.min(1,this.age/0.4);
-    for(const m of game.monsters){
-      if(m.dead||this.hits.has(m)||!m.canBeHit(this.element,this.ace))continue;
-      if(dist(this,center(m))<=radius+12){this.hits.add(m);m.takeDamage(this.damage,this.element,this.ace);}
-    }
-    if(this.age>=this.life)this.dead=true;
-  }
-  draw(){
-    const reach=Math.min(1,this.age/0.4), radius=this.maxRadius*reach;
-    const fade=Math.min(1,this.age/.045)*Math.max(0,1-Math.max(0,this.age-.34)/.26);
-    if(radius<1 || fade<=0)return;
-    ctx.save();ctx.translate(this.x,this.y);ctx.globalAlpha=fade;
-    ctx.lineCap='round';ctx.lineJoin='round';
-    if(this.element==='water')drawWaterWave(radius,reach,this.age);
-    else if(this.element==='grass')drawEarthquake(radius,reach,this.age);
-    else drawFirePulse(radius,reach,this.age);
-    ctx.restore();
-  }
-}
-
-function drawChargeMeter(currentGame){
-  const full=Math.floor(currentGame.energy/ENERGY_PER_CHARGE);
-  ctx.fillStyle='#111421e8';ctx.fillRect(12,HEIGHT-43,480,31);
-  ctx.fillStyle='#e2d2ff';ctx.font="12px 'Courier New'";
-  ctx.fillText(`ENERGY ${full}/3`,23,HEIGHT-23);
-  for(let i=0;i<MAX_CHARGES;i++){
-    const x=111+i*43,amount=clamp(currentGame.energy-i*ENERGY_PER_CHARGE,0,ENERGY_PER_CHARGE);
-    ctx.fillStyle='#362c49';ctx.fillRect(x,HEIGHT-34,36,13);
-    ctx.fillStyle=amount===ENERGY_PER_CHARGE?'#c3a1ff':'#7958a6';ctx.fillRect(x,HEIGHT-34,36*amount/ENERGY_PER_CHARGE,13);
-    ctx.strokeStyle='#c3a1ff';ctx.strokeRect(x,HEIGHT-34,36,13);
-  }
-  ctx.fillStyle=full?'#e8dfff':'#a79db7';
-  ctx.fillText(full?'Hold F / D / S / A':'Collect dropped violet energy',247,HEIGHT-23);
-}
-
-
-function clearInput() {
-  keys.clear();
-  attackHolds.clear();
-}
-
-function updateAttackHolds(dt) {
-  for (const hold of attackHolds.values()) {
-    if (hold.triggered) continue;
-    hold.elapsed += dt;
-    if (hold.elapsed >= CHARGE_HOLD_SECONDS) {
-      hold.triggered = true;
-      selectSkill(hold.index);
-      game.castCharged();
-    }
-  }
-}
-
-// Axis-separated, swept collision permits sliding without tunneling through rocks.
-function moveActor(actor,dx,dy){
-  const n=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))/5));let clear=true;
-  for(let i=0;i<n;i++)for(const [axis,delta,min,max] of [["x",dx/n,8,WIDTH-actor.w-8],["y",dy/n,58,HEIGHT-actor.h-8]]){
-    const old=actor[axis];actor[axis]=clamp(old+delta,min,max);
-    if(game.obstacles.some(o=>rectsOverlap(actor,o))){actor[axis]=old;clear=false;}
-    if(actor[axis]!==old+delta)clear=false;
-  }return clear;
-}
-function walkToward(actor,target,step){
-  const p=center(actor),d=dist(p,target)||1;
-  if(!moveActor(actor,(target.x-p.x)/d*step,(target.y-p.y)/d*step)){
-    // Follow a consistent side of the blocking rock until the direct route opens.
-    moveActor(actor,-(target.y-p.y)/d*step,(target.x-p.x)/d*step);
-  }
-}
-class Pickup {
-  constructor(x,y,kind,type){Object.assign(this,{x,y,kind,type,w:18,h:18,dead:false,age:0});}
-  update(dt){
-    if(game.state!=="playing" || expirePickup(this,dt)||!rectsOverlap(this,game.player))return;
-    if(this.kind==="health" && game.player.health===game.player.maxHealth)return;
-    this.dead=true;
-    let label="";
-    if(this.kind==="shield"){game.buffs[this.type]=10;label=this.type+" shield · 10s";}
-    if(this.kind==="ace"){game.buffs.ace=8;label="Ace · 8s";}
-    if(this.kind==="health"){game.player.health=Math.min(game.player.maxHealth,game.player.health+35);label="+35 health";}
-    if(this.kind==="upgrade"){game.buffs.upgrade=1;game.upgradeMode=Math.random()<.5?"spread":"blast";label=game.upgradeMode+" shots equipped";}
-    if(this.kind==="union"){
-      for(let i=0;i<5;i++){const p=game.freeSpot(this.x+Math.cos(i*Math.PI*2/5)*40,this.y+Math.sin(i*Math.PI*2/5)*40);const ally=new Ally(new Monster(p.x,p.y,this.type));ally.summonLife=15;game.allies.push(ally);}
-      label=this.type+" union · 15s";
-    }
-    game.floaters.push(new Floater(this.x-30,this.y-14,label,"#ffedb7"));
-  }
-  draw(){
-    const color=this.kind==="health"?"#ed777b":this.kind==="ace"?"#fff0b0":ELEMENT_COLORS[this.type]||"#cfb2ff";
-    ctx.fillStyle="#14251f";ctx.fillRect(this.x-3,this.y-3,24,24);ctx.strokeStyle=color;ctx.strokeRect(this.x-3,this.y-3,24,24);
-    ctx.fillStyle=color;ctx.font="bold 17px sans-serif";ctx.textAlign="center";
-    ctx.fillText({health:"+",shield:"◇",union:"5",upgrade:"↗",ace:"★"}[this.kind],this.x+9,this.y+15);ctx.textAlign="left";
-  }
-}
-document.getElementById("nextLevelButton").addEventListener("click",()=>game.nextLevel());
-
-// Field lifetime uses simulation time, so pausing freezes uncollected drops.
-function expirePickup(item, dt) {
-  if (item.dead) return true;
-  item.age = (item.age || 0) + dt;
-  if (item.age >= PICKUP_LIFETIME) item.dead = true;
-  return !!item.dead;
-}
-
-// Effects are deterministic and use attack age; pause freezes every visual layer.
-function chargeRing(radius,width,color,start=0,end=Math.PI*2){
-  ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();ctx.arc(0,0,Math.max(.1,radius),start,end);ctx.stroke();
-}
-function drawWaterWave(r,p,t){
-  // A translucent body, dark trough, luminous crest, and broken foam follow the hit front.
-  chargeRing(r*.86,Math.max(3,r*.24),'#248cbe45');
-  chargeRing(r*.92,Math.max(2,r*.10),'#086886b0');
-  chargeRing(r,Math.max(3,11*(1-p*.4)),'#5be0ed');
-  chargeRing(r+2,2,'#e6ffff');
-  chargeRing(r*.69,3,'#73d9ee70');
-  for(let i=0;i<18;i++){
-    const a=i*Math.PI/9+t*.5, wobble=Math.sin(i*2.4+t*15);
-    chargeRing(r-4+wobble*2,3,'#f0ffff',a,a+.07+(i%3)*.025);
-    ctx.save();ctx.rotate(a);
-    ctx.strokeStyle='#aaf7ff';ctx.lineWidth=2;ctx.beginPath();
-    ctx.moveTo(r-9,0);ctx.quadraticCurveTo(r+9,-8,r+5,-14);ctx.quadraticCurveTo(r,-19,r-2,-12);ctx.stroke();
-    const spray=r+8+Math.sin(p*Math.PI)*(8+i%4*3);
-    ctx.fillStyle=i%2?'#d9ffff':'#73dbea';ctx.beginPath();ctx.ellipse(spray,5+i%3*4,2,3+i%3,a,0,Math.PI*2);ctx.fill();ctx.restore();
-  }
-  chargeRing(r*.43,2,'#9af0f03d');
-}
-function drawEarthquake(r,p,t){
-  chargeRing(r,9,'#b6925c35');chargeRing(r*.97,2,'#dbc68b65');
-  for(let i=0;i<11;i++){
-    const a=i*Math.PI*2/11, bend=Math.sin(i*7.2)*.12;
-    const points=[[Math.cos(a)*12,Math.sin(a)*12], [Math.cos(a+bend)*r*.38,Math.sin(a+bend)*r*.38], [Math.cos(a-bend)*r*.68,Math.sin(a-bend)*r*.68], [Math.cos(a+.035)*r,Math.sin(a+.035)*r]];
-    for(const [width,color] of [[7,'#c6a56670'],[4,'#30271e'],[1,'#e4bc6a']]){
-      ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();points.forEach(([x,y],j)=>j?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.stroke();
-    }
-    ctx.strokeStyle='#423223';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(...points[2]);ctx.lineTo(Math.cos(a+.20)*r*.80,Math.sin(a+.20)*r*.80);ctx.lineTo(Math.cos(a+.24)*r*.95,Math.sin(a+.24)*r*.95);ctx.stroke();
-    const x=Math.cos(a)*r*.82,y=Math.sin(a)*r*.82;
-    const lift=Math.sin(Math.min(1,p)*Math.PI)*(10+i%3*5),size=4+i%3*2;
-    ctx.fillStyle='#171f1855';ctx.beginPath();ctx.ellipse(x,y+5,size+3,3,0,0,Math.PI*2);ctx.fill();
-    ctx.save();ctx.translate(x,y-lift);ctx.rotate(Math.sin(i)*t*5);
-    ctx.fillStyle='#61533c';ctx.beginPath();ctx.moveTo(-size,1);ctx.lineTo(-size*.4,-size);ctx.lineTo(size*.7,-size*.7);ctx.lineTo(size,size*.5);ctx.lineTo(0,size);ctx.closePath();ctx.fill();
-    ctx.strokeStyle='#cfb786';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(-size*.4,-size);ctx.lineTo(size*.7,-size*.7);ctx.stroke();ctx.restore();
-    ctx.fillStyle='#d1b98445';ctx.beginPath();ctx.ellipse(Math.cos(a+.1)*r,Math.sin(a+.1)*r,6+i%3*2,4,0,0,Math.PI*2);ctx.fill();
-  }
-}
-function drawFirePulse(r,p,t){
-  chargeRing(r*.88,Math.max(3,r*.22),'#ef481d30');
-  chargeRing(r,14,'#d8392055');chargeRing(r,7,'#ff7329');chargeRing(r-2,3,'#ffe098');
-  for(let i=0;i<24;i++){
-    const a=i*Math.PI/12, flicker=Math.sin(t*30+i*2.3),length=(9+i%4*3)*(0.6+Math.sin(p*Math.PI)*.6);
-    ctx.save();ctx.rotate(a);
-    ctx.fillStyle=i%2?'#f45b24':'#ff923a';ctx.beginPath();ctx.moveTo(r-7,-6);
-    ctx.quadraticCurveTo(r+length*.7,-10,r+length+flicker*3,-4);
-    ctx.quadraticCurveTo(r+length*.35,0,r+length*.65,5);
-    ctx.quadraticCurveTo(r+3,3,r-7,7);ctx.closePath();ctx.fill();
-    ctx.fillStyle='#fff2af';ctx.beginPath();ctx.moveTo(r-6,-3);ctx.quadraticCurveTo(r+9,-4,r+length*.45,-1);ctx.lineTo(r-4,3);ctx.closePath();ctx.fill();
-    const ember=r+12+(i%5)*5*p;ctx.fillStyle=i%3?'#ffad45':'#ffe4a3';ctx.fillRect(ember,-8+flicker*5,2+i%2,2+i%2);ctx.restore();
-  }
-  chargeRing(r*.61,2,'#ffbb5845');
-}
-
-function drawSlimeRain(slime){
-  const p=slime.rainTarget;if(!p)return;
-  ctx.save();
-  // Ground ripples indicate the landing area, never the route of the attack.
-  ctx.strokeStyle='#b8eced80';ctx.lineWidth=2;
-  const pulse=slime.rainState==='vanished'?1-slime.rainTimer/.8:1;
-  ctx.beginPath();ctx.ellipse(p.x,p.y,20+pulse*20,9+pulse*8,0,0,Math.PI*2);ctx.stroke();
-  if(slime.rainState==='falling'){
-    const progress=clamp(1-slime.rainTimer/.5,0,1);
-    for(let i=0;i<15;i++){
-      const a=i*2.399,r=8+(i%5)*8,x=p.x+Math.cos(a)*r;
-      const y=p.y+Math.sin(a)*r*.5-(1-progress)*(140+(i%4)*18);
-      ctx.strokeStyle=i%3?'#6fd9f0':'#defcff';ctx.lineWidth=3+i%3;
-      ctx.beginPath();ctx.moveTo(x,y-9-i%4);ctx.lineTo(x,y);ctx.stroke();
-    }
-    ctx.globalAlpha=.8;drawCreature(p.x-12,p.y-23-(1-progress)*160,'water',slime.animationTime,false);
-  }
-  ctx.restore();
-}

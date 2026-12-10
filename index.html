@@ -4,59 +4,56 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#101c19" />
-  <title>Wild Mage — Into the Wildwood</title>
+  <title>Wild Mage — 2D Platformer Adventure</title>
   <link rel="stylesheet" href="style.css" />
-
 </head>
 <body>
   <main class="game-shell">
     <header class="title-bar">
-      <a class="brand" href="./" aria-label="Wild Mage home"><span class="brand-mark" aria-hidden="true">✦</span><span>WILD MAGE<small>A WILDWOOD ADVENTURE</small></span></a>
+      <a class="brand" href="./" aria-label="Wild Mage home"><span class="brand-mark" aria-hidden="true">✦</span><span>WILD MAGE<small>2D PLATFORMER ADVENTURE</small></span></a>
       <div class="header-actions">
-
         <button id="pauseButton" type="button" disabled>Pause <kbd>Esc</kbd></button>
         <button id="muteButton" type="button" aria-pressed="true" aria-label="Sound muted. Enable sound">Sound off</button>
       </div>
     </header>
     <p id="wizardNotice" class="start-tip" role="status"></p>
-    <div class="world-heading"><div><p class="eyebrow">CHAPTER I · THE WILDWOOD</p><h1>A little magic. A wild adventure.</h1></div><span class="world-tag"><i></i> Enchanted clearing</span></div>
+    <div class="world-heading"><div><p class="eyebrow">WORLD 1 · THE WILDWOOD</p><h1>Jump, cast, and tame your way across the Wildwood.</h1></div><span class="world-tag"><i></i> Mario-style 2D Platformer</span></div>
     <section class="canvas-frame" aria-label="Wild Mage game">
-      <canvas id="gameCanvas" width="960" height="640" tabindex="0" aria-label="Game field. Move with arrow keys. F fire, D water, S grass, A tame. Escape pauses.">Your browser needs Canvas support to play Wild Mage.</canvas>
+      <canvas id="gameCanvas" width="960" height="640" tabindex="0" aria-label="Game field. Move with Left and Right arrows, jump with Up or Space. F fire, D water, S grass, A tame. Escape pauses.">Your browser needs Canvas support to play Wild Mage.</canvas>
       <div id="startScreen" class="overlay">
         <div class="panel">
           <div class="sigil" aria-hidden="true">✦</div><p class="eyebrow">THE FOREST IS CALLING</p>
           <h2>Into the<br><em>Wildwood.</em></h2>
-          <p>A gentle first lesson: survive 60 seconds<br>and tame one foe of each element.</p>
+          <p>Run, jump, stomp foes, bump magic <kbd>?</kbd> blocks, and unleash elemental spells &amp; tamed allies to reach the Shrine Flagpole!</p>
           <button id="startButton" class="primary-button" type="button">Begin adventure <span aria-hidden="true">→</span></button>
-
-          <button id="customizeStart" type="button">Customize wizard</button>
-          <p class="start-tip">Arrow keys to explore · Tap F / D / S / A to cast · Hold for a charged move</p>
+          <button id="customizeStart" type="button">Customize pixel wizard</button>
+          <p class="start-tip">← → Move · ↑ or Space Jump · Tap F / D / S / A to cast · Hold for charged move</p>
         </div>
       </div>
       <div id="pauseScreen" class="overlay hidden">
-        <div class="panel"><div class="sigil" aria-hidden="true">☾</div><p class="eyebrow">TAKE A BREATHER</p><h2>Forest at rest.</h2><p>Your adventure will be here when you return.</p><button id="resumeButton" class="primary-button" type="button">Resume adventure →</button><button id="customizePaused" type="button">Customize wizard</button><p class="start-tip">Or press Escape to continue</p></div>
+        <div class="panel"><div class="sigil" aria-hidden="true">☾</div><p class="eyebrow">TAKE A BREATHER</p><h2>Forest at rest.</h2><p>Your adventure will be here when you return.</p><button id="resumeButton" class="primary-button" type="button">Resume adventure →</button><button id="customizePaused" type="button">Customize pixel wizard</button><p class="start-tip">Or press Escape to continue</p></div>
       </div>
-      <div id="levelCompleteScreen" class="overlay hidden"><div class="panel"><p class="eyebrow">CLEARING COMPLETE</p><h2>Three elements.<br>One team.</h2><p>You survived a minute and befriended fire, water, and grass. Your health is restored when you enter the next area.</p><button id="nextLevelButton" class="primary-button" type="button">Enter level two →</button></div></div>
+      <div id="levelCompleteScreen" class="overlay hidden"><div class="panel"><p class="eyebrow">WORLD 1-1 CLEARED</p><h2>Sunlit Wildwood<br><em>Complete!</em></h2><p>You reached the Shrine Flagpole! Your health is restored as you enter the next world.</p><button id="nextLevelButton" class="primary-button" type="button">Enter World 1-2 →</button></div></div>
       <div id="gameOverScreen" class="overlay hidden">
         <div class="panel"><p class="eyebrow">EVERY END IS A BEGINNING</p><h2>A spell<br>to remember.</h2><p id="finalScore">Final coins: 0</p><button id="restartButton" class="primary-button" type="button">Try again →</button><p class="start-tip">Press R to begin a new adventure</p></div>
       </div>
     </section>
 
-    <section class="field-guide" aria-label="Tutorial and objectives"><p id="lessonProgress" role="status">LEVEL 1 · Survive 60 seconds · Tame fire, water, and grass</p><p id="activeBuffs">Walk over drops to collect them. Red bottles restore 35 health.</p>
-      <details open><summary>How to play · Your first minute</summary><div class="guide-grid">
-      <p><strong>1 · Explore & attack</strong>Move with arrow keys. Face a foe and tap F (fire), D (water), or S (grass). Select a spell card and click the field to aim. Rocks block movement and shots.</p>
-      <p><strong>2 · Befriend all three</strong>Get close and tap A toward a foe: each attempt has a 75% chance. No need to hurt it first. You have three slots; level one keeps one friend per element. Your discoveries stay checked even if a friend falls.</p>
-      <p><strong>3 · Charge your magic</strong>Each violet energy orb powers one charged move. You can store up to five energy orbs. Hold F, D, or S for half a second for a fire pulse, water wave, or earthquake. Hold A to command your allies’ special moves. Each charged action uses one orb.</p>
-      <p><strong>4 · Read the warning</strong>Dodge a fire bird’s dash or stop it with water. Only grass hits a buried bush; move away from its eruption warning. Water slimes vanish and rain down on your last position: step away from the ripples. Tame these foes once they return to their normal state. Survive 60 seconds and tame all three elements to unlock level two.</p>
+    <section class="field-guide" aria-label="Tutorial and objectives"><p id="lessonProgress" role="status">WORLD 1-1 · Sunlit Wildwood · Reach the Shrine Flagpole</p><p id="activeBuffs">Jump on foes or cast F/D/S spells · Bump ? blocks from underneath · Reach the Shrine Flagpole!</p>
+      <details open><summary>How to play · Platforming &amp; Magic</summary><div class="guide-grid">
+      <p><strong>1 · Run, jump &amp; stomp</strong>Move with <kbd>←</kbd> <kbd>→</kbd> and jump with <kbd>↑</kbd> or <kbd>Space</kbd> (hold longer for a higher Mario jump). Stomp monsters from above to bounce high, and bump golden <kbd>?</kbd> blocks from underneath for coins, energy orbs, and power-ups!</p>
+      <p><strong>2 · Cast &amp; tame allies</strong>Tap <kbd>F</kbd> (Fire), <kbd>D</kbd> (Water), or <kbd>S</kbd> (Grass) to cast — or click anywhere on the stage to aim. Tap <kbd>A</kbd> to tame foes (75% chance) so they run, jump, or fly beside you!</p>
+      <p><strong>3 · Charge your magic</strong>Each violet energy orb powers one charged move (up to 5 stored). Hold <kbd>F</kbd>, <kbd>D</kbd>, or <kbd>S</kbd> for half a second to unleash a Fire Pulse, Water Wave, or Grass Earthquake — or hold <kbd>A</kbd> to command your allies’ elemental bursts!</p>
+      <p><strong>4 · Conquer three worlds</strong>Leap across Sunlit Wildwood (1-1), Misty Canopy (1-2), and Wildwood Fortress (1-3) — where the Wildwood Guardian guards the final Shrine Flagpole! Grab the flagpole higher for a bigger coin bonus.</p>
       </div></details>
-      <details><summary>Field drops · Collect within 10 seconds</summary><div class="guide-grid">
-      <p><strong>Collect before they vanish</strong>Coins, bonus items, energy, health potions, and slot charms disappear after 10 seconds of play if uncollected. Pausing freezes this timer. Every defeated foe drops coins and has a 10% bonus-item chance.</p>
-      <p><strong>◇ Element shield · 20s</strong>Immunity to the element of the foe that dropped it. While active, a circular elemental field surrounds the mage in that element's colour.</p><p><strong>5 Rare union · 15s</strong>Five temporary helpers of the defeated foe’s element. They use no taming slots and do not count toward your lesson.</p>
-      <p><strong>↗ Attack upgrade · Until replaced or defeated</strong>Randomly gives three spreading shots or an exploding shot. Applies to regular elemental attacks and lasts until you collect another attack upgrade or die.</p><p><strong>★ Ace · 20s</strong>Your spells hit every element, including buried or dashing foes, with a 20% attack boost. You take no damage.</p>
-      <p><strong>Violet energy</strong>Each orb can power one charged attack. You can keep up to five energy orbs. Extra orbs stay on the ground until their timer expires.</p><p><strong>Coins & health</strong>Every defeated foe drops coins. Red health bottles appear around the clearing at random intervals and heal 35 health.</p>
+      <details><summary>Pixel Avatar &amp; Power-Ups</summary><div class="guide-grid">
+      <p><strong>Animated Pixel Wizard</strong>Customize skin, hair style &amp; colour, eyes, freckles, mouth, and hooded cloak in the Wizard Creator. Your choices automatically convert into an animated 2D pixel sprite with idle, run, jump, fall, and cast animations!</p>
+      <p><strong>◇ Element Shield · 20s</strong>Grants immunity to that element with a glowing circular barrier around your mage.</p>
+      <p><strong>↗ Attack Upgrade</strong>Equips 3-way spread shots or explosive elemental blasts, and lets you shatter brick blocks from underneath!</p>
+      <p><strong>★ Ace Star Mode · 20s</strong>Grants invulnerability and boosted universal spell damage that pierces burrowed or dashing defenses.</p>
       </div></details></section>
     <section class="spell-section" aria-label="Spell selection">
-      <div class="section-label"><span>YOUR SPELLBOOK</span><span>Tap key: normal · Hold key: charged · Click field: normal</span></div>
+      <div class="section-label"><span>YOUR SPELLBOOK</span><span>Tap key: normal · Hold key: charged · Click stage: aimed cast</span></div>
       <div class="spell-grid">
         <button class="spell-card" data-skill="0" style="--spell:#f29a65" aria-pressed="true"><span class="spell-icon" aria-hidden="true">✹</span><span><strong>Fire</strong><small>Strong against grass</small></span><kbd>F</kbd></button>
         <button class="spell-card" data-skill="1" style="--spell:#7bcddd" aria-pressed="false"><span class="spell-icon" aria-hidden="true">≈</span><span><strong>Water</strong><small>Strong against fire</small></span><kbd>D</kbd></button>
@@ -64,21 +61,13 @@
         <button class="spell-card" data-skill="3" style="--spell:#e4c77d" aria-pressed="false"><span class="spell-icon" aria-hidden="true">✧</span><span><strong>Tame</strong><small>Turn a foe into a friend</small></span><kbd>A</kbd></button>
       </div>
     </section>
-    <footer class="hint-bar"><span><b>FIELD NOTES</b> Hold F/D/S for charged pulses; hold A for ally specials. 1 violet orb = 1 charged action · max 5 stored.</span><span>Move <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> · Pause <kbd>Esc</kbd></span></footer>
+    <footer class="hint-bar"><span><b>FIELD NOTES</b> Stomp foes or cast F/D/S · Hold F/D/S/A for charged magic (1 violet orb · max 5).</span><span>Move <kbd>←</kbd><kbd>→</kbd> · Jump <kbd>↑</kbd>/<kbd>Space</kbd> · Pause <kbd>Esc</kbd></span></footer>
   </main>
 
   <dialog id="wizardDialog" aria-label="Customize your wizard"><button id="closeWizard" type="button" aria-label="Close character creator">Close ×</button><iframe id="wizardFrame" title="Wizard character generator"></iframe></dialog>
+  <script src="pixel-avatar.js"></script>
+  <script src="levels.js"></script>
   <script src="game.js"></script>
-  <script src="energy-orbs.js"></script>
-  <script src="charged-range.js"></script>
-  <script src="grass-charged-sprite.js"></script>
-  <script src="spread-upgrade.js"></script>
-  <script src="shield-buff.js"></script>
   <script src="wizard-player.js"></script>
-  <script src="ace-glow.js"></script>
-  <script src="level-three.js"></script>
-  <script src="level-progression.js"></script>
-  <script src="aim-assist.js"></script>
-
 </body>
 </html>

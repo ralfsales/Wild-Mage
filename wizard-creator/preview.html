@@ -20,6 +20,15 @@ h1{color:#f1cf92;margin:0 0 1px;font-size:clamp(18px,1.35vw,24px);line-height:1.
 .stage{position:absolute;width:560px;height:560px;left:50%;top:50%;transform:translate(-50%,-50%) scale(.56);overflow:visible;transform-origin:center center}
 .layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;transform-origin:center center}
 .status{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}.status span{font:9px system-ui,sans-serif;background:#102b22;border:1px solid #355c49;border-radius:10px;padding:2px 5px}
+.pixel-box{margin-top:8px;padding:8px 10px;border:1px solid #355c49;border-radius:10px;background:linear-gradient(180deg,#122e24,#0a1d16);display:flex;align-items:center;gap:10px}
+.pixel-canvas-wrap{flex:none;width:84px;height:104px;border-radius:8px;border:1px solid #49755d;background:linear-gradient(180deg,#4ea4de 0%,#8fd0f5 68%,#459143 68%,#336e36 74%,#6b482e 74%);display:grid;place-items:end center;padding-bottom:8px;overflow:hidden}
+#pixelPreviewCanvas{width:72px;height:96px;image-rendering:pixelated;display:block}
+.pixel-info{flex:1;min-width:0}
+.pixel-info h4{margin:0 0 3px;color:var(--gold);font:600 12px Georgia,serif}
+.pixel-info p{margin:0 0 6px;color:var(--muted);font:10px/1.25 system-ui,sans-serif}
+.pixel-anim-btns{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.pixel-anim-btns button{min-height:24px;padding:3px 4px;font-size:10px;border-radius:6px;background:#0e251d;border:1px solid #3d654f;color:#d6e3d8;cursor:pointer}
+.pixel-anim-btns button.active{background:#e7c078;color:#14241c;border-color:#e7c078;font-weight:700}
 .note{font:10.5px/1.2 system-ui,sans-serif;color:#a8baae;margin:4px 0}
 .actions{display:flex;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid #345444}
 .grid>.panel:nth-child(2){display:flex;flex-direction:column;overflow:auto;scrollbar-width:thin}
@@ -68,7 +77,21 @@ input[type=number]{width:72px;max-width:72px;background:#0b1e18;color:#fff3d8;bo
       <img id="clothingLayer" class="layer" alt="">
     </div>
   </div>
-
+  <div class="pixel-box" aria-label="In-game animated pixel avatar preview">
+    <div class="pixel-canvas-wrap">
+      <canvas id="pixelPreviewCanvas" width="72" height="96"></canvas>
+    </div>
+    <div class="pixel-info">
+      <h4>In-Game Pixel Avatar</h4>
+      <p>Automatically adapted into an animated pixel sprite for 2D platforming.</p>
+      <div class="pixel-anim-btns" role="group" aria-label="Preview animation">
+        <button type="button" data-anim="run" class="active">Run</button>
+        <button type="button" data-anim="idle">Idle</button>
+        <button type="button" data-anim="jump">Jump</button>
+        <button type="button" data-anim="cast">Cast</button>
+      </div>
+    </div>
+  </div>
 </section>
 
 <section class="panel">
@@ -376,6 +399,47 @@ els.reset.onclick=()=>{state.skin='fair';state.clothing='original';state.eyes='f
 render();
 </script>
 </main>
+<script src="../pixel-avatar.js"></script>
+<script>
+(() => {
+  const pxCanvas = document.getElementById('pixelPreviewCanvas');
+  const pxCtx = pxCanvas ? pxCanvas.getContext('2d') : null;
+  const animButtons = [...document.querySelectorAll('.pixel-anim-btns button')];
+  let previewAnim = 'run';
+  let previewElement = 'fire';
+  const elementsCycle = ['fire', 'water', 'grass', 'tame'];
+
+  animButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      previewAnim = btn.dataset.anim || 'run';
+      if (previewAnim === 'cast') {
+        previewElement = elementsCycle[(elementsCycle.indexOf(previewElement) + 1) % elementsCycle.length];
+      }
+      animButtons.forEach(b => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  function tickPixelPreview(now) {
+    if (pxCtx && window.PixelWizard) {
+      pxCtx.clearRect(0, 0, pxCanvas.width, pxCanvas.height);
+      const speed = previewAnim === 'run' ? 140 : previewAnim === 'cast' ? 220 : 420;
+      const frame = Math.floor(now / speed) % 4;
+      const jumpLift = previewAnim === 'jump' ? Math.round(Math.abs(Math.sin(now / 260)) * 10) : 0;
+      window.PixelWizard.drawPixelWizard(pxCtx, state, {
+        x: 0,
+        y: -jumpLift,
+        scale: 3,
+        facing: 1,
+        anim: previewAnim,
+        frame,
+        element: previewElement,
+      });
+    }
+    requestAnimationFrame(tickPixelPreview);
+  }
+  requestAnimationFrame(tickPixelPreview);
+})();
+</script>
 <script src="game-bridge.js"></script>
 </body>
 </html>
